@@ -162,6 +162,9 @@ async def authorize():
 
 
 def main():
+    # Windows may use an ANSI code page when stdout is a PowerShell pipe.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     try:
         return asyncio.run(authorize())
     except KeyboardInterrupt:

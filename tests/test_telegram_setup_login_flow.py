@@ -1,5 +1,7 @@
 """Simulate delivery, expiry and account checks without credentials or network."""
 import asyncio
+from contextlib import redirect_stdout
+from io import StringIO
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
@@ -38,11 +40,14 @@ class TelegramLoginFlowTests(unittest.IsolatedAsyncioTestCase):
         async def wait(seconds):
             events.append(seconds)
 
-        with patch.object(cli, "getpass", side_effect=["r", "12345"]), \
+        with redirect_stdout(StringIO()) as output, patch.object(cli, "getpass", side_effect=["r", "12345"]), \
              patch.object(cli, "time", monotonic=Mock(side_effect=[10, 52, 86])), \
              patch.object(cli, "request_alternative_code", side_effect=resend) as retry, \
              patch.object(cli.asyncio, "sleep", side_effect=wait):
             await cli.authorize_phone(client, "+123")
+        self.assertIn("осталось 33 сек.", output.getvalue())
+        self.assertNotIn("12345", output.getvalue())
+        self.assertNotIn(first.phone_code_hash, output.getvalue())
         retry.assert_awaited_once_with(client, "+123", first)
         self.assertEqual(events, [33, "resend"])
         client.sign_in.assert_awaited_once_with(phone="+123", code="12345", phone_code_hash="new")
@@ -50,9 +55,11 @@ class TelegramLoginFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_code_switches_to_qr_without_resend(self):
         client = AsyncMock()
         client.send_code_request.return_value = delivery("old", fallback=False)
-        with patch.object(cli, "getpass", return_value="q"), \
+        with redirect_stdout(StringIO()) as output, patch.object(cli, "getpass", return_value="q"), \
              patch.object(cli, "scan_qr") as scan, patch.object(cli, "request_alternative_code") as retry:
             await cli.authorize_phone(client, "+123")
+        self.assertIn("Повторная отправка недоступна", output.getvalue())
+        self.assertNotIn("R —", output.getvalue())
         retry.assert_not_awaited()
         scan.assert_awaited_once_with(client, cli.show_qr)
         client.sign_in.assert_not_called()

@@ -1,6 +1,7 @@
 """Read-only Telegram connectivity check: sends no messages, saves no session."""
 import asyncio
 import os
+import sys
 
 from telegram_login import authorization_error_message, check_saved
 
@@ -16,6 +17,9 @@ async def check():
 
 
 def main():
+    # Windows may use an ANSI code page when stdout is a PowerShell pipe.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     try:
         return asyncio.run(check())
     except (KeyboardInterrupt, SystemExit):
