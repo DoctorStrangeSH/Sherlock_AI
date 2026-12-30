@@ -1,3 +1,5 @@
+> Архив аудита предыдущей версии. Для новой версии см. PROJECT_SPEC.md и RELEASE_CHECKLIST.md.
+
 # Sherlock AI — аудит структуры репозитория
 
 **Ветка:** `refactor/secure-local-assistant-foundation`  
