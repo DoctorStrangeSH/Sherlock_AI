@@ -136,6 +136,8 @@ function voices(){
   ${state.bot.paired?`<div class="voice-foot"><small>Для стиля храню признаки до 40 твоих реплик на чат за 90 дней. Сообщения собеседников и ботов пропускаю. Пауза стиля оставляет общий тон ответов.</small>${rows?btn('voice_clear','Забыть все стили','ghost'):''}</div>`:''}
   </div>`;
 }
+const cloud=()=>state.config.provider==='openai';
+const telegramModel=()=>cloud()?'OpenAI · '+state.apiModel:'Ollama · '+(state.selected||'нет модели');
 function openPreview(id,tryOwn){
  const choices=[['','Общий стиль'],['demo','Мои примеры']];
  if(state.config.adapt)for(const v of state.voices){
@@ -147,24 +149,24 @@ function openPreview(id,tryOwn){
 ахаха, ну давай :)
 а ты как думаешь? давай обсудим :)</textarea></label>
   ${btn('measure','Определить стиль','light','spark')}</div>
-  <div id="traits"></div><p>Используй выдуманные примеры. Анализ стиля работает без модели. Для ответа нужна Ollama. Ничего не сохраню и не отправлю в Telegram.</p>
-  ${btn('preview','Показать ответ','primary')}<div id="preview"></div>`);
+  <div id="traits"></div><p>${esc(telegramModel())}. ${cloud()?'Тестовый текст и признаки стиля уйдут в OpenAI. Используй выдуманные примеры.':'Проба проходит на этом ПК.'} Сообщения в Telegram не отправляются.</p>
+  ${btn('preview','Показать ответ','primary')}<div id="preview"></div><small id="previewTime"></small>`);
  const select=$('#chooseVoice');
  function reset(){
   const v=state.voices.find(x=>x.id===select.value);
   $('#demoInput').hidden=select.value!=='demo';
   $('#traits').innerHTML=v?markers(v.tags):'';
-  $('#preview').textContent='';
+  $('#preview').textContent='';$('#previewTime').textContent='';
  }
  select.onchange=reset;$('#examples').oninput=reset;
- $('#example').oninput=()=>$('#preview').textContent='';
+ $('#example').oninput=()=>{ $('#preview').textContent='';$('#previewTime').textContent=''; };$('#previewTime').textContent='';
  reset();
 }
 
 function pilot(){
  const b=state.bot, on=state.config.auto;
- return `<section class="narrow stack"><div><h1>Автопилот</h1><p>Отвечаю на новые сообщения в выбранных личных чатах, даже когда ты пишешь сам. Подписываюсь как ИИ-помощник.</p></div>
- ${!state.selected?hint('alert','Нужна локальная модель','Запусти Ollama и выбери модель для ответов.',link('settings','Выбрать модель')):''}
+ return `<section class="narrow stack"><div><h1>Автопилот</h1><p>Отвечаю на новые сообщения в выбранных личных чатах, даже когда ты пишешь сам. Пишу без подписи в стиле этого чата.</p></div>
+ ${!cloud()&&!state.selected?hint('alert','Выбери модель для Telegram','Запусти Ollama или подключи OpenAI в настройках.',link('settings','Выбрать модель')):`<div class="row between wrap"><small>${esc(telegramModel())}</small>${link('settings','Сменить модель')}</div>`}
  ${!b.name?`<div class="panel stack"><div class="row">${sym('telegram')}<h2>Подключи отдельного бота</h2></div>
  <p>1. Открой <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a>, создай бота через /newbot и включи для него Secretary Mode.</p>
  <p>2. Вставь токен ниже. Код входа, номер телефона и файл .env не нужны.</p>
@@ -181,7 +183,7 @@ function pilot(){
  <div class="panel"><h2>Как я работаю</h2>
  <div class="entry">${sym('chat')}<div><h3>Отвечаю без согласования</h3><p>Если ты уже ответил, не дублирую твою реплику. На следующее входящее отвечаю сразу. Если нужно твоё решение или модель недоступна, отправляю короткое уведомление и отмечаю чат в журнале.</p></div></div>
  <div class="entry">${sym('memory')}<div><h3>Разделяю разговоры</h3><p>Контекст каждого чата храню в памяти процесса. Полезные факты и просьбы попадают в «Записи», отправленные ответы — в журнал. Это можно отключить для записей в настройках.</p></div></div>
- <div class="entry">${sym('spark')}<div><h3>Работаю в фоне</h3><p>На Windows закрытие окна оставляет Sherlock в трее. Для работы нужны включённый ПК и интернет. Для ответов по смыслу нужна Ollama. После запуска восстанавливаю выбранный режим.</p></div></div></div></section>`;
+ <div class="entry">${sym('spark')}<div><h3>Работаю в фоне</h3><p>На Windows закрытие окна оставляет Sherlock в трее. Для работы нужны включённый ПК и интернет. Для диалога нужна доступная модель. После запуска восстанавливаю выбранный режим.</p></div></div></div></section>`;
 }
 function options(pairs,active){
  return pairs.map(([v,t])=>`<option value="${esc(v)}" ${v===active?'selected':''}>${esc(t)}</option>`).join('');
@@ -190,12 +192,17 @@ function settings(){
  const list=state.models.slice();
  if(state.config.model&&!list.includes(state.config.model))list.push(state.config.model);
  return `<section class="narrow stack"><h1>Настройки</h1>
+ <div class="panel stack">
+ <div class="row wrap">${sym('telegram')}<div class="grow"><h2>Ответы в Telegram</h2><p class="mint">${esc(telegramModel())}</p></div>
+ ${cloud()?btn('local','Вернуться к Ollama','light'):btn('openai','Подключить OpenAI','light','spark')}</div>
+ <p>${cloud()?'Входящее сообщение, недавние реплики чата и признаки стиля отправляются в OpenAI. Личный диалог с Sherlock остаётся на ПК.':'Сейчас ответы генерируются на ПК. OpenAI можно подключить отдельно для Telegram.'}</p>
+ <label>Общий стиль для чатов без адаптации<select data-key="tone">${options([['warm','Тёплый'],['short','Краткий'],['formal','Деловой']],state.config.tone)}</select></label></div>
  <div class="panel stack"><div class="row between"><h2>Локальный ИИ</h2>${btn('scan',state.scanning?'Ищу…':'Обновить','ghost','search')}</div>
  <label>Модель Ollama<select data-key="model">${options([['','Авто'],...list.map(m=>[m,m])],state.config.model)}</select></label>
  ${state.selected?`<p class="mint">Выбрана ${esc(state.selected)}</p>`:'<p>Запусти <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a>. Если моделей ещё нет, в PowerShell выполни <code>ollama pull qwen3:8b</code> и нажми «Обновить».</p>'}
- <label>Общий стиль для чатов без адаптации<select data-key="tone">${options([['warm','Тёплый'],['short','Краткий'],['formal','Деловой']],state.config.tone)}</select></label></div>
+ <small>Для личного диалога с Sherlock${cloud()?'':' и ответов в Telegram'}.</small></div>
  <div class="panel">${toggle('capture','Записывать автоматически','Дела, заметки и факты из новых разговоров.')}${toggle('tips','Подсказывать','Предложения по ходу разговора и ежедневная сводка дел в трее.')}</div>
- <div class="panel"><h3>Личные данные</h3><p>${state.stored?'Профиль защищён Windows DPAPI. Записи хранятся до удаления. Последние 80 сообщений личного диалога и 120 событий можно очистить отдельно.':'Тестовый сеанс без записи на диск.'}</p><p>Только локальная Ollama на 127.0.0.1. История личного диалога и твои записи не передаются собеседникам.</p></div>
+ <div class="panel"><h3>Личные данные</h3><p>${state.stored?'Профиль защищён Windows DPAPI. Записи хранятся до удаления. Последние 80 сообщений личного диалога и 120 событий можно очистить отдельно.':'Тестовый сеанс без записи на диск.'}</p><p>Личный диалог работает через Ollama на этом ПК. Для ответов используются только данные текущего чата.</p></div>
  <div>${btn('exit','Завершить работу','light','exit')}</div></section>`;
 }
 function render(force=false){
@@ -256,8 +263,20 @@ async function act(action){
  if(op==='sample'){draft="Завтра нужно забрать заказ";$('#input').value=draft;$('#input').focus();resize();return;}
 
  if(op==='try'||op==='demo'){openPreview(id,op==='demo');return;}
+ if(op==='openai'){
+  show('OpenAI для Telegram',`<p>${esc(state.apiModel)} · API оплачивается отдельно. Для проверки отправлю выдуманное приветствие. При успехе переключу автоответы и пробный диалог на OpenAI.</p>
+   <label>Ключ OpenAI API<input id="apiKey" type="password" maxlength="503" autocomplete="off" spellcheck="false" placeholder="sk-…"></label>
+   <small><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Создать ключ ↗</a> · ${state.stored?'Хранится в защищённом профиле Windows.':'Только на время сеанса.'}</small>
+   <p>В OpenAI будут отправляться новые сообщения из всех разрешённых чатов, до шести предыдущих реплик этого чата, в том числе твоих, и признаки стиля. Пробные сообщения тоже. Записи и личный диалог Sherlock останутся на ПК.</p>
+   ${btn('usecloud','Проверить и включить','primary')}`);
+  return;
+ }
+ if(op==='local'){
+  show('Вернуться к Ollama?',`<p>Удалю API-ключ из профиля и сброшу временный контекст. ${state.selected?'Для Telegram выбрана '+esc(state.selected)+'.':'Запусти Ollama для содержательных ответов.'} Уже начатый запрос отменить нельзя.</p>${btn('uselocal','Удалить ключ и переключить','primary')}`);
+  return;
+ }
  if(op==='diagnose'){
-  show('Проверка автопилота','<p>Проверю права бота и ответ на выдуманное приветствие. Проверка не отправляет сообщения и не меняет режим автопилота.</p><div class="stack" id="checks" role="status">Проверяю Telegram и Ollama…</div><small>Доступ к конкретному чату и доставку можно проверить только при реальном ответе.</small>');
+  show('Проверка автопилота','<p>Проверю права бота и ответ на выдуманное приветствие. Проверка не отправляет сообщения и не меняет режим автопилота.</p><div class="stack" id="checks" role="status">Проверяю Telegram и модель…</div><small>Доступ к конкретному чату и доставку можно проверить только при реальном ответе.</small>');
   const dest=$('#checks');
   try{
    const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Sherlock':secret},body:JSON.stringify({op})});
@@ -278,7 +297,10 @@ async function act(action){
    const out=await r.json();
    if(!dest.isConnected||select.value!==voice||$('#example').value!==text||(voice==='demo'&&$('#examples').value!==examples))return;
    if(out.tags)dest.innerHTML=out.tags.length?markers(out.tags):'Нужны три подходящие реплики с новой строки.';
-   else dest.textContent=out.error||out.preview;
+   else{
+    dest.textContent=out.error||out.preview;
+    if(op==='preview')$('#previewTime').textContent=out.elapsed!=null?'Генерация · '+out.elapsed+' с':'';
+   }
   }catch{dest.textContent="Проверь связь с приложением.";}
   finally{send.disabled=false;}
   return;
@@ -289,7 +311,7 @@ async function act(action){
  }
 
  if(op==='enable'){
-  show("Включить автопилот?",'<p>Я буду отвечать без подтверждения во всех чатах, которые ты разрешил этому боту в Telegram. Если вопрос требует твоего участия или модель недоступна, отправлю короткое уведомление. Ответы ИИ могут содержать ошибки.</p>'+btn('start','Включить','primary'));return;
+  show("Включить автопилот?",(cloud()?'<p class="gold">Текст и контекст разрешённых чатов будут отправляться в OpenAI.</p>':'')+'<p>Я буду отвечать без подтверждения во всех чатах, которые ты разрешил этому боту в Telegram. Если вопрос требует твоего участия или модель недоступна, отправлю короткое уведомление. Ответы ИИ могут содержать ошибки.</p>'+btn('start','Включить','primary'));return;
  }
  if(['clear','clear_events','disconnect','delete'].includes(op)){
   const title=({clear:'Очистить диалог?',clear_events:'Очистить журнал?',disconnect:'Отключить бота и удалить токен и стили с ПК?',delete:'Удалить запись?'})[op];
@@ -304,6 +326,12 @@ async function act(action){
    await api(id?'edit':'add',{id,kind:$('#kind').value,text:$('#content').value,due:$('#due').value});modal.close();
   }else if(op==='start'||op==='pause'){
    await api('config',{key:'auto',value:op==='start'});modal.close();
+  }else if(op==='usecloud'||op==='uselocal'){
+   const key=$('#apiKey')?.value.trim()||'';
+   if($('#apiKey'))$('#apiKey').value='';
+   $('#err').textContent=op==='usecloud'?'Проверяю ключ и модель…':'Переключаю…';
+   await api('provider',{provider:op==='usecloud'?'openai':'ollama',key});
+   modal.close();toast(cloud()?'OpenAI подключён для Telegram':'Ключ удалён. Выбрана Ollama');
   }else if(op==='connect'){
    toast("Проверяю подключение…");await api(op,{token:$('#token').value});toast('Бот подключён');
   }else if(op==='exit'){

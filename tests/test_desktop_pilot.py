@@ -135,7 +135,7 @@ class BotTests(unittest.TestCase):
         self.assertEqual(args.args, ("sendMessage",))
         self.assertEqual(args.kwargs["chat_id"], 23)
         self.assertEqual(args.kwargs["business_connection_id"], "conn")
-        self.assertIn("ИИ-помощник", args.kwargs["text"])
+        self.assertEqual(ANSWER["reply"], args.kwargs["text"])
         self.assertEqual(self.e.d["items"][0]["peer"], "23")
         self.p.pending.clear()
         self.assertIsNone(self.send())
@@ -206,7 +206,7 @@ class BotTests(unittest.TestCase):
     @patch("telegram_pilot.analyze", side_effect=[BrainError("Генерация · HTTP 503"), ANSWER])
     def test_model_failure_ack_then_recovers(self, model):
         self.p.process(self.send(text="Что нового?"), self.api)
-        self.assertIn("личного", self.api.call.call_args.kwargs["text"])
+        self.assertIn("подробно", self.api.call.call_args.kwargs["text"])
         self.assertNotIn("503", self.api.call.call_args.kwargs["text"])
         self.assertIn("Ollama · Генерация · HTTP 503", str(self.e.d["events"]))
         self.assertFalse(self.e.d["items"])

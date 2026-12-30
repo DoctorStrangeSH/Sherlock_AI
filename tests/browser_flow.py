@@ -31,7 +31,9 @@ with sync_playwright() as pw, patch('telegram_pilot.Bot.call',side_effect=mock),
  p.wait_for_selector('#traits .markers')
  p.select_option('#chooseVoice','')
  p.click('[data-a=preview]')
- p.wait_for_selector('#preview:text("Sherlock")')
+ p.wait_for_selector('#preview:text("О каком проекте")')
+ assert 'Sherlock' not in p.inner_text('#preview')
+ p.wait_for_selector('#previewTime:text("Генерация")')
  p.keyboard.press('Escape')
  p.fill('#token','12345678:'+'a'*35)
  p.click('[data-a=connect]')
@@ -77,6 +79,16 @@ with sync_playwright() as pw, patch('telegram_pilot.Bot.call',side_effect=mock),
  p.wait_for_selector('.voice',state='detached')
  assert not e.d["voices"] and not e.d["config"]["adapt"]
  p.click('aside [data-a=settings]')
+ p.click('[data-a=openai]')
+ p.fill('#apiKey','sk-'+'a'*35)
+ p.click('[data-a=usecloud]')
+ p.wait_for_selector('[data-a=local]')
+ assert e.d['config']['provider']=='openai'
+ assert 'sk-'+'a'*35 not in p.content()
+ p.click('[data-a=local]')
+ p.click('[data-a=uselocal]')
+ p.wait_for_selector('[data-a=openai]')
+ assert 'openai_key' not in e.d
  p.click('[data-key=capture]')
  p.wait_for_timeout(250)
  assert not e.d['config']['capture']

@@ -9,6 +9,8 @@ import time
 
 from desktop_brain import BrainError, PRIVATE, HANDOFF, analyze, resolve_reply
 from desktop_voice import Voices
+from desktop_replies import bare, turn
+from desktop_openai import CloudError
 
 
 class ApiError(Exception):
@@ -28,6 +30,8 @@ def permission_error(info, cid, owner):
 
 
 def failure_hint(exc, stage):
+    if isinstance(exc, CloudError):
+        return "OpenAI · " + str(exc)
     if isinstance(exc, BrainError):
         return "Ollama · " + str(exc)
     if isinstance(exc, ApiError):
@@ -108,7 +112,11 @@ class Pilot:
         self.since = math.ceil(time.time())
         self.pair = secrets.token_urlsafe(18)
         self.wake = threading.Event()
-        self.running = False
+        self.active = set()
+
+    @property
+    def running(self):
+        return bool(self.active)
 
     @property
     def account(self):
@@ -148,7 +156,7 @@ class Pilot:
             self.wake.set()
 
     def start(self):
-        for fn in (self.poll, self.work):
+        for fn in (self.poll, self.work, self.work):
             threading.Thread(target=fn, daemon=True).start()
 
     def poll(self):
@@ -245,8 +253,23 @@ class Pilot:
             # Cancel only an outstanding reply to a turn the owner just answered.
             # An unrelated delayed update must not swallow a newer incoming turn.
             current = self.pending.get(peer)
-            if current and m["message_id"] > current["mid"] and m["date"] >= current["date"]:
+            if current and (m["message_id"] <= current["mid"] or m["date"] < current["date"]):
+                return
+            if current:
                 self.pending.pop(peer, None)
+            # Only fresh turns in an active, verified chat are used as context.
+            # The text is RAM-only. Style statistics remain independent.
+            text = (m.get("text") or "").strip()
+            if (self.p.data["config"]["auto"] and acc.get("linked") and cid == acc.get("cid")
+                    and m["date"] >= self.since and time.time() - m["date"] <= 180
+                    and 0 < len(text) <= 1200 and not m.get("forward_origin") and not m.get("via_bot")
+                    and not m.get("has_protected_content") and not text.startswith("/")
+                    and not PRIVATE.search(text) and not HANDOFF.search(text)):
+                dialog = self.history.get(peer, [])
+                if current and not current["blocked"] and not current.get("dispatched"):
+                    dialog = dialog + [turn("собеседник", current["text"])]
+                self.history[peer] = (dialog + [turn("я", text)])[-6:]
+            else:
                 self.history.pop(peer, None)
             return
         if not self.p.data["config"]["auto"]:
@@ -269,7 +292,7 @@ class Pilot:
             text = old["text"] + "\n" + text
         self.pending[peer] = dict(text=text[:3000] if not blocked else "", cid=cid, peer=peer, name=name,
                                   blocked=bool(blocked or len(text) > 3000 or (old and old["blocked"])),
-                                  run=time.time()+1, gen=self.generation, date=m["date"], mid=m["message_id"], account=acc)
+                                  run=time.time()+.25, received=time.monotonic(), gen=self.generation, date=m["date"], mid=m["message_id"], account=acc)
         if len(self.pending) > 60:
             self.pending.pop(next(iter(self.pending)))
             self.p.log("alert", "Слишком много чатов. Проверь Telegram.")
@@ -280,9 +303,12 @@ class Pilot:
                 and self.account is job["account"] and not job.get("dispatched"))
 
     def work(self):
-        while not self.stop.wait(.4):
+        while not self.stop.wait(.06):
             with self.p.lock:
-                job = next((j for j in self.pending.values() if j["run"] <= time.time()), None)
+                job = next((j for j in self.pending.values()
+                            if j["peer"] not in self.active and j["run"] <= time.time()), None)
+                if job:
+                    self.active.add(job["peer"])
             if job:
                 try:
                     job["stage"] = "Настройки бота"
@@ -293,7 +319,7 @@ class Pilot:
                     with self.p.lock:
                         if self.pending.get(job["peer"]) is job:
                             self.pending.pop(job["peer"])
-                        self.running = False
+                        self.active.discard(job["peer"])
 
     def report(self, job, hint):
         with self.p.lock:
@@ -320,15 +346,14 @@ class Pilot:
             if not self.valid(job):
                 return
             job["stage"] = "Контекст чата"
-            self.running = True
             self.account["linked"] = True
             self.account["cid"] = cid
-            config = dict(self.p.data["config"])
+            config = self.engine.reply_config()
             config["voice"] = self.voices.instruction(peer)
             context = {"dialog": self.history.get(peer, [])[-6:],
                        "facts": [i["text"] for i in self.p.data["items"]
                                  if i["peer"] == peer and i["kind"] == "memory"][:6]}
-        job["stage"] = "Ollama"
+        job["stage"] = "OpenAI" if config["provider"] == "openai" else "Ollama"
         result = None
         problem = ""
         if not job["blocked"]:
@@ -337,6 +362,7 @@ class Pilot:
             except Exception as exc:
                 problem = failure_hint(exc, job["stage"])
         reply, reason = resolve_reply(job["text"], result, problem)
+        reply = bare(reply)
         job["stage"] = "Telegram перед отправкой"
         if not self.valid(job) or not authorized():
             return
@@ -354,7 +380,7 @@ class Pilot:
         job["stage"] = "Отправка Telegram"
         try:
             api.call("sendMessage", chat_id=int(peer), business_connection_id=cid,
-                     text="Sherlock · ИИ-помощник\n" + reply, link_preview_options={"is_disabled": True})
+                     text=reply, link_preview_options={"is_disabled": True})
         except Exception as exc:
             self.report(job, failure_hint(exc, job["stage"]) + " Проверь чат перед повтором.")
             return
@@ -363,7 +389,9 @@ class Pilot:
             if self.account is not job["account"]:
                 return
             if not reason and self.pending.get(peer) is job and self.generation == job["gen"]:
-                self.history[peer] = (context["dialog"] + [job["text"], reply])[-6:]
+                self.history[peer] = (context["dialog"] + [turn("собеседник", job["text"]),
+                                                          turn("автоответ", reply)])[-6:]
             label = "Короткий ответ" if reason else "Ответил"
-            self.p.log("telegram", label + " · " + name + "\n" + reply)
+            elapsed = time.monotonic() - job["received"]
+            self.p.log("telegram", f"{label} · {name} · {elapsed:.1f} с\n{reply}")
             self.p.save()

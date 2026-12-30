@@ -117,7 +117,7 @@ class VoiceTests(unittest.TestCase):
         self.assertFalse(self.e.d["events"] or self.e.d["chat"])
         self.assertFalse(simulated("Привет\nДавай")[0])
 
-    def test_real_reply_uses_only_contact_style_with_disclosure(self):
+    def test_real_reply_uses_contact_style_and_no_signature(self):
         self.teach()
         self.e.d["config"]["auto"] = True
         self.send(22, 10, "Как насчёт встречи?", **{"from": {"id": 22}})
@@ -126,7 +126,7 @@ class VoiceTests(unittest.TestCase):
         with patch("telegram_pilot.analyze", return_value=RESULT) as llm:
             self.p.process(self.p.pending["22"], api)
             self.assertEqual(llm.call_args.args[1]["voice"], self.p.voices.instruction("22"))
-        self.assertTrue(api.call.call_args.kwargs["text"].startswith("Sherlock · ИИ-помощник"))
+        self.assertEqual(api.call.call_args.kwargs["text"], RESULT["reply"])
         self.assertEqual(api.call.call_args.kwargs["chat_id"], 22)
 
     def test_voice_changes_system_directive_not_owner_chat(self):

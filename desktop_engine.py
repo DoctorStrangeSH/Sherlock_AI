@@ -6,6 +6,8 @@ import time
 import math
 
 from desktop_voice import simulated
+from desktop_openai import MODEL, valid_key
+from desktop_replies import bare
 
 from desktop_brain import KINDS, STYLES, PRIVATE, HANDOFF, analyze, fallback, models, date_value, resolve_reply
 from model_selection import choose_model
@@ -17,6 +19,7 @@ class Engine:
         self.profile = profile
         self.d = profile.data
         self.stop = threading.Event()
+        self.d["config"].setdefault("provider", "ollama")
         self.pilot = Pilot(self)
         self.available = []
         self.thinking = False
@@ -76,7 +79,7 @@ class Engine:
             # Do not expose credentials, Telegram IDs or protocol offsets to the renderer.
             return json.loads(json.dumps(dict(rev=self.profile.rev, config=self.d["config"], bot=bot,
                 voices=self.pilot.voices.describe(), chat=self.d["chat"], events=self.d["events"], models=self.available,
-                selected=selected, scanning=self.scanning, busy=self.thinking, stored=bool(self.profile.path),
+                apiModel=MODEL, selected=selected, scanning=self.scanning, busy=self.thinking, stored=bool(self.profile.path),
                 items=[{k: v for k, v in i.items() if k != "peer"} for i in self.d["items"]])))
 
     def capture(self, result, name="", peer=""):
@@ -127,10 +130,50 @@ class Engine:
                 self.thinking = False
         threading.Thread(target=work, daemon=True).start()
 
+    def reply_config(self):
+        # Only the Telegram generator receives the key. Never serialize this copy.
+        cfg = dict(self.d["config"])
+        if cfg["provider"] == "openai":
+            cfg["api_key"] = self.d.get("openai_key", "")
+        return cfg
+
+    def change_provider(self, data):
+        provider = data.get("provider")
+        if provider not in ("openai", "ollama"):
+            raise ApiError("Выбери модель для Telegram.")
+        key = ""
+        if provider == "openai":
+            key = data.get("key", "").strip()
+            if not valid_key(key):
+                raise ApiError("Проверь API-ключ OpenAI. Он начинается с sk-.")
+            probe = dict(provider="openai", api_key=key, tone="warm")
+            try:
+                result = analyze("Привет! Как дела?", probe, {}, external=True)
+            except Exception as exc:
+                raise ApiError(failure_hint(exc, "OpenAI")) from None
+            if resolve_reply("Привет! Как дела?", result)[1]:
+                raise ApiError("Не удалось получить обычный ответ от OpenAI. Настройки не изменены.")
+        with self.profile.lock:
+            cfg = self.d["config"]
+            previous, old_key = cfg["provider"], self.d.pop("openai_key", None)
+            if key:
+                self.d["openai_key"] = key
+            cfg["provider"] = provider
+            try:
+                self.profile.save()
+            except Exception:
+                cfg["provider"] = previous
+                self.d.pop("openai_key", None)
+                if old_key:
+                    self.d["openai_key"] = old_key
+                raise
+            # Never forward an earlier local session to a new provider.
+            self.pilot.cancel()
+
     def diagnose(self):
         """Read-only diagnostic, isolated from the real conversation and its records."""
         with self.profile.lock:
-            cfg = dict(self.d["config"])
+            cfg = self.reply_config()
             acc = dict(self.pilot.account)
         checks = []
 
@@ -154,10 +197,13 @@ class Engine:
                 return "На тестовое приветствие модель не дала обычного ответа."
 
         check("Telegram", rights, "Подключение активно, владелец и право отвечать подтверждены.")
-        check("Ollama", generate, "Модель сгенерировала ответ на тестовое приветствие.")
+        check("OpenAI" if cfg["provider"] == "openai" else "Ollama", generate, "Модель сгенерировала ответ на тестовое приветствие.")
         return {"checks": checks}
 
     def action(self, op, data):
+        if op == "provider":
+            self.change_provider(data)
+            return self.state()
         if op == "diagnose":
             return self.diagnose()
         if op == "style_demo":
@@ -168,9 +214,9 @@ class Engine:
             if not 0 < len(text) <= 1600:
                 raise ApiError("Введи пример сообщения.")
             if PRIVATE.search(text) or HANDOFF.search(text):
-                return {"preview": "Sherlock · ИИ-помощник\n" + resolve_reply(text, None)[0]}
+                return {"preview": resolve_reply(text, None)[0]}
             with self.profile.lock:
-                cfg = dict(self.d["config"])
+                cfg = self.reply_config()
                 if data.get("voice"):
                     peer = self.pilot.voices.find(data["voice"])
                     cfg["voice"] = self.pilot.voices.instruction(peer)
@@ -181,14 +227,15 @@ class Engine:
                     if not cfg["voice"]:
                         raise ApiError("Нужны три подходящие реплики, каждая с новой строки.")
             try:
+                started = time.monotonic()
                 result = analyze(text, cfg, {}, external=True)
             except Exception as exc:
-                raise ApiError(failure_hint(exc, "Ollama")) from None
+                raise ApiError(failure_hint(exc, "OpenAI" if cfg["provider"] == "openai" else "Ollama")) from None
             reply, reason = resolve_reply(text, result)
-            preview = "Sherlock · ИИ-помощник\n" + reply
+            preview = bare(reply)
             if not reason and cfg["capture"] and result["items"]:
                 preview += "\n\nЧто запишу\n" + "\n".join("· " + i["text"] for i in result["items"])
-            return {"preview": preview}
+            return {"preview": preview, "elapsed": round(time.monotonic() - started, 2)}
         if op == "state":
             return self.state()
         if op == "connect":
@@ -221,7 +268,7 @@ class Engine:
                 if k == "auto":
                     if val and not self.pilot.account.get("owner"):
                         raise ApiError("Сначала свяжи Telegram с этим компьютером.")
-                    if val and not self.state()["selected"]:
+                    if val and cfg["provider"] != "openai" and not self.state()["selected"]:
                         raise ApiError("Выбери доступную локальную модель в настройках.")
                     self.pilot.cancel()
                     self.profile.log("telegram", "Автопилот включён" if val else "Автопилот выключен")
