@@ -131,3 +131,20 @@ pre{white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}
 .answer .msg{min-width:0}
 select{max-width:100%}
 @media(min-height:900px){.hero{background-size:100% 100%}}
+.voices .entry{border:0;padding:16px 0}
+.voices>p{margin-top:14px}
+.voice-list{max-height:375px;overflow:auto;scrollbar-width:thin}
+.voice{border-top:1px solid var(--line);padding:16px 0}
+.voice h3{overflow-wrap:anywhere}
+.voice h3 small{font-weight:400;margin-left:4px}
+.avatar{display:grid;place-items:center;width:37px;height:37px;border-radius:50%;font-weight:600;background:#273c48;color:#b9daf1}
+.voice:nth-child(3n+2) .avatar{background:#46382c;color:#ffd2af}
+.voice:nth-child(3n) .avatar{background:#38324c;color:#cdc0ff}
+.markers{display:flex;flex-wrap:wrap;gap:6px}
+.markers span{border:1px solid #36494c;color:#c6dbda;font-size:13px;border-radius:20px;padding:4px 10px}
+.voice .markers:not(:empty){margin-top:12px}
+.voice-foot{display:flex;gap:12px;align-items:center}
+.voice-foot button{flex:none}
+dialog{max-height:93vh;overflow-y:auto}
+dialog #traits:empty,dialog #err:empty,dialog #preview:empty{display:none}
+@media(max-width:590px){.voice-foot{display:block}.voice .grow{min-width:55%}.voice .ghost{padding:7px}.voices>.row{flex-wrap:wrap}}

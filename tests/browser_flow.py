@@ -26,7 +26,10 @@ with sync_playwright() as pw, patch('telegram_pilot.Bot.call',side_effect=mock),
  p.keyboard.press('Enter')
  p.wait_for_selector('.answer')
  p.click('aside [data-a=pilot]')
- p.click('[data-a=try]')
+ p.click('[data-a=demo]')
+ p.click('[data-a=measure]')
+ p.wait_for_selector('#traits .markers')
+ p.select_option('#chooseVoice','')
  p.click('[data-a=preview]')
  p.wait_for_selector('#preview:text("Sherlock")')
  p.keyboard.press('Escape')
@@ -51,6 +54,24 @@ with sync_playwright() as pw, patch('telegram_pilot.Bot.call',side_effect=mock),
  p.click('header [data-a=pause]')
  p.wait_for_selector('.switch:not(.play)')
  assert not e.d['config']['auto']
+ p.click('aside [data-a=pilot]')
+ p.click('[data-key=adapt]')
+ p.wait_for_function('document.querySelector("[data-key=adapt]").checked')
+ p.wait_for_timeout(300)
+ with e.profile.lock:
+    e.d["adapt_since"]=0
+    for mid, text in enumerate(["приветик, ты как? :)", "ахаха, ну давай :)", "ты за? давай :)"], 200):
+        pilot.ingest(dict(business_message={'from':{'id':120},'chat':{'type':'private','first_name':'Саша','id':23},'date':int(time.time()),'text':text,'business_connection_id':'c1','message_id':mid}))
+    e.profile.save()
+ p.click('[data-a^="try:"]')
+ p.wait_for_selector('#traits .markers')
+ p.keyboard.press('Escape')
+ p.click('[data-a^="voice_toggle:"]')
+ p.wait_for_selector('button:text("Возобновить")')
+ p.click('[data-a=voice_clear]')
+ p.click('[data-a^="yes-voice_clear"]')
+ p.wait_for_selector('.voice',state='detached')
+ assert not e.d["voices"] and not e.d["config"]["adapt"]
  p.click('aside [data-a=settings]')
  p.click('[data-key=capture]')
  p.wait_for_timeout(250)

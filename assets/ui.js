@@ -110,6 +110,57 @@ function log(){
 function toggle(k,title,sub){
  return `<div class="entry"><div class="grow"><h3>${title}</h3><p>${sub}</p></div><input aria-label="${title}" type="checkbox" data-key="${k}" ${state.config[k]?'checked':''}></div>`;
 }
+
+function markers(tags){
+ return `<div class="markers">${tags.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`;
+}
+function voices(){
+ const active=state.config.adapt;
+ const rows=state.voices.map(v=>{
+  const ready=v.tags.length>0, using=active&&v.enabled;
+  const desc=!v.enabled?'Общий стиль':!active?'Адаптация выключена':ready?'Стиль готов':`Собрано ${v.count} из 3`;
+  return `<div class="voice">
+    <div class="row wrap"><span class="avatar">${esc(Array.from(v.name)[0])}</span>
+      <div class="grow limited"><h3>${esc(v.name)} ${v.handle?`<small>@${esc(v.handle)}</small>`:''}</h3>
+      <small>${desc}${ready?' · реплик '+v.count:''}</small></div>
+      ${ready&&using?btn('try:'+v.id,'Проверить','light','spark'):''}
+      ${btn('voice_toggle:'+v.id,v.enabled?'Пауза стиля':'Возобновить','ghost')}
+      <button class="ghost" title="Забыть стиль" aria-label="Забыть стиль" data-a="voice_forget:${v.id}">${icon('bin')}</button></div>
+    ${markers(v.tags)}
+   </div>`;
+ }).join('');
+ return `<div class="panel voices">
+  <div class="row between"><div class="row">${sym('spark')}<h2>Мой стиль</h2></div>${link('demo','Пробный диалог')}</div>
+  ${state.bot.paired?toggle('adapt','Перенимать мой стиль','Учитывать мои новые сообщения даже при выключенных автоответах. Для первого профиля нужны три подходящие реплики в одном разрешённом чате.'):'<p>Пишешь друзьям «приветик :)», а коллегам «Добрый день»? После привязки я смогу подбирать стиль отдельно в каждом чате.</p>'}
+  ${rows?`<div class="voice-list">${rows}</div>`:''}
+  ${state.bot.paired?`<div class="voice-foot"><small>Для стиля храню признаки до 40 твоих реплик на чат за 90 дней. Сообщения собеседников и ботов пропускаю. Пауза стиля оставляет общий тон ответов.</small>${rows?btn('voice_clear','Забыть все стили','ghost'):''}</div>`:''}
+  </div>`;
+}
+function openPreview(id,tryOwn){
+ const choices=[['','Общий стиль'],['demo','Мои примеры']];
+ if(state.config.adapt)for(const v of state.voices){
+  if(v.enabled&&v.tags.length) choices.push([v.id,v.name+(v.handle?' @'+v.handle:'')]);
+ }
+ show('Пробный диалог',`<label>Входящее сообщение<textarea id="example" class="field" rows="2" maxlength="1600">Привет! Как насчёт встречи завтра?</textarea></label>
+  <label>Стиль ответа<select id="chooseVoice">${options(choices,tryOwn?'demo':id||'')}</select></label>
+  <div id="demoInput" class="stack" hidden><label>Твои реплики · по одной на строку<textarea id="examples" class="field" rows="3" maxlength="3000">приветик, ты как? :)
+ахаха, ну давай :)
+а ты как думаешь? давай обсудим :)</textarea></label>
+  ${btn('measure','Определить стиль','light','spark')}</div>
+  <div id="traits"></div><p>Используй выдуманные примеры. Анализ стиля работает без модели. Для ответа нужна Ollama. Ничего не сохраню и не отправлю в Telegram.</p>
+  ${btn('preview','Показать ответ','primary')}<div id="preview"></div>`);
+ const select=$('#chooseVoice');
+ function reset(){
+  const v=state.voices.find(x=>x.id===select.value);
+  $('#demoInput').hidden=select.value!=='demo';
+  $('#traits').innerHTML=v?markers(v.tags):'';
+  $('#preview').textContent='';
+ }
+ select.onchange=reset;$('#examples').oninput=reset;
+ $('#example').oninput=()=>$('#preview').textContent='';
+ reset();
+}
+
 function pilot(){
  const b=state.bot, on=state.config.auto;
  return `<section class="narrow stack"><div><h1>Автопилот</h1><p>Отвечаю в личных чатах, пока ты занят. Подписываюсь как ИИ-помощник.</p></div>
@@ -125,7 +176,8 @@ function pilot(){
  `<p>В Telegram открой Настройки → Автоматизация чатов (Chat Automation). Выбери @${esc(b.name)}, разреши ответы и отметь нужные чаты. Для пробы выбери один чат.</p>
  <div class="row"><span class="dot ${b.linked?'on':''}"></span>${b.linked?'Доступ к ответам подтверждён':'Жду подключения или нового сообщения'}</div>
  <div>${btn(on?'pause':'enable',on?'Приостановить':'Включить автоответы',on?'light':'primary',on?'pause':'spark')}</div>`}</div>`}
- <div class="panel"><div class="row wrap between"><div><h3>Пробный диалог</h3><p>Проверь ответ на примере без отправки и сохранения.</p></div>${btn('try','Попробовать','light','spark')}</div></div>
+ ${voices()}
+
  <div class="panel"><h2>Как я работаю</h2>
  <div class="entry">${sym('chat')}<div><h3>Отвечаю без согласования</h3><p>Только на новые сообщения в выбранных чатах. Когда ты отвечаешь сам, делаю паузу в этом чате на 30 минут. Сложные и чувствительные вопросы оставляю тебе.</p></div></div>
  <div class="entry">${sym('memory')}<div><h3>Разделяю разговоры</h3><p>Контекст каждого чата храню в памяти процесса. Полезные факты и просьбы попадают в «Записи», отправленные ответы — в журнал. Это можно отключить для записей в настройках.</p></div></div>
@@ -141,7 +193,7 @@ function settings(){
  <div class="panel stack"><div class="row between"><h2>Локальный ИИ</h2>${btn('scan',state.scanning?'Ищу…':'Обновить','ghost','search')}</div>
  <label>Модель Ollama<select data-key="model">${options([['','Авто'],...list.map(m=>[m,m])],state.config.model)}</select></label>
  ${state.selected?`<p class="mint">Выбрана ${esc(state.selected)}</p>`:'<p>Запусти <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a>. Если моделей ещё нет, в PowerShell выполни <code>ollama pull qwen3:8b</code> и нажми «Обновить».</p>'}
- <label>Стиль общения<select data-key="tone">${options([['warm','Тёплый'],['short','Краткий'],['formal','Деловой']],state.config.tone)}</select></label></div>
+ <label>Общий стиль для чатов без адаптации<select data-key="tone">${options([['warm','Тёплый'],['short','Краткий'],['formal','Деловой']],state.config.tone)}</select></label></div>
  <div class="panel">${toggle('capture','Записывать автоматически','Дела, заметки и факты из новых разговоров.')}${toggle('tips','Подсказывать','Предложения по ходу разговора и ежедневная сводка дел в трее.')}</div>
  <div class="panel"><h3>Личные данные</h3><p>${state.stored?'Профиль защищён Windows DPAPI. Записи хранятся до удаления. Последние 80 сообщений личного диалога и 120 событий можно очистить отдельно.':'Тестовый сеанс без записи на диск.'}</p><p>Только локальная Ollama на 127.0.0.1. История личного диалога и твои записи не передаются собеседникам.</p></div>
  <div>${btn('exit','Завершить работу','light','exit')}</div></section>`;
@@ -202,23 +254,33 @@ async function act(action){
  if(op==='add'||op==='edit'){edit(id);return;}
  if(op==='tasks'||op==='filter'){filter=id||'task';page='records';render(true);return;}
  if(op==='sample'){draft="Завтра нужно забрать заказ";$('#input').value=draft;$('#input').focus();resize();return;}
- if(op==='try'){
-  show("Пробный диалог",'<label>Пример входящего сообщения<textarea id="example" class="field" rows="3" maxlength="1600">Привет! Напомни, пожалуйста, завтра прислать макет. Как у тебя дела?</textarea></label><p>Используй выдуманный пример. Текст получит только локальная модель.</p>'+btn('preview','Показать ответ','primary')+'<div id="preview"></div>');return;
- }
- if(op==='preview'){
-  const dest=$('#preview'), send=$('[data-a=preview]');send.disabled=true;dest.textContent='Готовлю пример…';
+
+ if(op==='try'||op==='demo'){openPreview(id,op==='demo');return;}
+ if(op==='preview'||op==='measure'){
+  const dest=$(op==='preview'?'#preview':'#traits'),send=$(`[data-a=${op}]`),select=$('#chooseVoice');
+  const voice=select.value,examples=voice==='demo'?$('#examples').value:'',text=$('#example').value;
+  send.disabled=true;dest.textContent=op==='preview'?'Готовлю пример…':'Смотрю на стиль…';
   try{
-   const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Sherlock':secret},body:JSON.stringify({op,text:$('#example').value})});
-   const out=await r.json();dest.textContent=out.error||out.preview;
+   const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Sherlock':secret},
+    body:JSON.stringify({op:op==='measure'?'style_demo':'preview',text,voice:voice==='demo'?'':voice,examples})});
+   const out=await r.json();
+   if(!dest.isConnected||select.value!==voice||$('#example').value!==text||(voice==='demo'&&$('#examples').value!==examples))return;
+   if(out.tags)dest.innerHTML=out.tags.length?markers(out.tags):'Нужны три подходящие реплики с новой строки.';
+   else dest.textContent=out.error||out.preview;
   }catch{dest.textContent="Проверь связь с приложением.";}
   finally{send.disabled=false;}
   return;
  }
+ if(op==='voice_forget'||op==='voice_clear'){
+  const one=op==='voice_forget';
+  show(one?'Забыть стиль этого чата?':'Забыть все стили?',`<p>${one?'Если адаптация включена, новые реплики сформируют стиль заново.':'Адаптация выключится. Все накопленные признаки будут удалены.'} Записи и журнал сохранятся.</p>`+btn('yes-'+op+':'+(id||''),'Забыть','danger'));return;
+ }
+
  if(op==='enable'){
   show("Включить автопилот?",'<p>Я буду отвечать без подтверждения во всех чатах, которые ты разрешил этому боту в Telegram. Проверь выбор чатов. Ответы ИИ могут содержать ошибки.</p>'+btn('start','Включить','primary'));return;
  }
  if(['clear','clear_events','disconnect','delete'].includes(op)){
-  const title=({clear:'Очистить диалог?',clear_events:'Очистить журнал?',disconnect:'Отключить бота и удалить токен с ПК?',delete:'Удалить запись?'})[op];
+  const title=({clear:'Очистить диалог?',clear_events:'Очистить журнал?',disconnect:'Отключить бота и удалить токен и стили с ПК?',delete:'Удалить запись?'})[op];
   show(title,btn('yes-'+op+':'+(id||''),'Подтвердить','danger'));return;
  }
  busy=true;

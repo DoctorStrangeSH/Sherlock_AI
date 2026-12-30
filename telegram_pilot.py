@@ -8,7 +8,8 @@ import secrets
 import threading
 import time
 
-from desktop_brain import PRIVATE, HANDOFF, analyze, clean
+from desktop_brain import PRIVATE, HANDOFF, analyze
+from desktop_voice import Voices
 
 
 class ApiError(Exception):
@@ -45,6 +46,7 @@ class Pilot:
     def __init__(self, engine):
         self.engine = engine
         self.p = engine.profile
+        self.voices = Voices(self.p.data)
         self.stop = engine.stop
         self.generation = 0
         self.pending = {}
@@ -86,6 +88,8 @@ class Pilot:
         with self.p.lock:
             self.cancel()
             self.p.data["config"]["auto"] = False
+            self.p.data["config"]["adapt"] = False
+            self.voices.rows.clear()
             self.p.data["bot"] = {}
             self.p.data["pause"] = {}
             self.status = ""
@@ -109,9 +113,23 @@ class Pilot:
                 updates = api.call("getUpdates", offset=acc["offset"], timeout=7, limit=30,
                                    allowed_updates=["message", "business_connection", "business_message",
                                                     "edited_business_message", "deleted_business_messages"])
+                # A bot paired after Telegram's connection update can receive the
+                # owner's outgoing messages before its first inbound message.
+                recovered = None
+                if acc["owner"] and not acc.get("cid") and self.p.data["config"]["adapt"]:
+                    for update in updates:
+                        msg = update.get("business_message") or {}
+                        cid = msg.get("business_connection_id")
+                        if cid and (msg.get("from") or {}).get("id") == acc["owner"]:
+                            info = api.call("getBusinessConnection", business_connection_id=cid)
+                            if info.get("id") == cid and linked(info, acc["owner"]):
+                                recovered = cid
+                            break
                 with self.p.lock:
                     if acc is not self.account or self.stop.is_set():
                         continue
+                    if recovered and not acc.get("cid"):
+                        acc.update(cid=recovered, linked=True)
                     self.status = "На связи"
                     for event in updates:
                         self.ingest(event)
@@ -148,16 +166,20 @@ class Pilot:
                 acc["linked"] = linked(connection, owner)
                 if not acc["linked"]:
                     self.p.data["config"]["auto"] = False
+                    self.p.data["config"]["adapt"] = False
                 self.p.log("telegram", "Доступ к ответам получен" if acc["linked"] else "Ответы отключены в Telegram")
             return
         changed = event.get("edited_business_message") or event.get("deleted_business_messages")
         if changed and changed.get("business_connection_id") == acc.get("cid"):
             peer = str(changed["chat"]["id"])
+            self.voices.forget_messages(peer, changed.get("message_ids", [changed.get("message_id")]))
+            if "edited_business_message" in event:
+                self.voices.observe(changed)
             self.pending.pop(peer, None)
             self.history.pop(peer, None)
             return
         m = event.get("business_message")
-        if not m or not self.p.data["config"]["auto"] or m.get("chat", {}).get("type") != "private":
+        if not m or m.get("chat", {}).get("type") != "private":
             return
         sender = m.get("from") or {}
         chat = m["chat"]
@@ -168,10 +190,13 @@ class Pilot:
         if acc.get("cid") and acc["cid"] != cid:
             return
         if sender.get("id") == owner:
-            if m["date"] > time.time() - 1800:
+            self.voices.observe(m)
+            if (self.p.data["config"]["auto"] or self.p.data["config"]["adapt"]) and m["date"] > time.time() - 1800:
                 self.p.data["pause"][peer] = m["date"] + 1800
                 self.pending.pop(peer, None)
                 self.history.pop(peer, None)
+            return
+        if not self.p.data["config"]["auto"]:
             return
         if (sender.get("id") != chat["id"] or chat["id"] <= 0 or m["date"] < int(self.since)
                 or time.time() - m["date"] > 180 or self.p.data["pause"].get(peer, 0) > time.time()):
@@ -240,6 +265,7 @@ class Pilot:
                 self.p.save()
                 return
             config = dict(self.p.data["config"])
+            config["voice"] = self.voices.instruction(peer)
             context = {"dialog": self.history.get(peer, [])[-6:],
                        "facts": [i["text"] for i in self.p.data["items"]
                                  if i["peer"] == peer and i["kind"] == "memory"][:6]}

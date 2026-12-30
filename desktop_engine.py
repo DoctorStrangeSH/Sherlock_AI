@@ -2,6 +2,10 @@
 from datetime import date
 import json
 import threading
+import time
+import math
+
+from desktop_voice import simulated
 
 from desktop_brain import KINDS, STYLES, PRIVATE, HANDOFF, analyze, fallback, models, date_value
 from model_selection import choose_model
@@ -39,6 +43,10 @@ class Engine:
         while not self.stop.is_set():
             self.scan()
             with self.profile.lock:
+                self.pilot.voices.prune()
+                if self.pilot.voices.expired:
+                    self.profile.save()
+                    self.pilot.voices.expired = False
                 today = date.today().isoformat()
                 tasks = self.due()
                 if tasks and self.d["config"]["tips"] and self.d.get("notified") != today:
@@ -67,7 +75,7 @@ class Engine:
                 selected = ""
             # Do not expose credentials, Telegram IDs or protocol offsets to the renderer.
             return json.loads(json.dumps(dict(rev=self.profile.rev, config=self.d["config"], bot=bot,
-                chat=self.d["chat"], events=self.d["events"], models=self.available,
+                voices=self.pilot.voices.describe(), chat=self.d["chat"], events=self.d["events"], models=self.available,
                 selected=selected, scanning=self.scanning, busy=self.thinking, stored=bool(self.profile.path),
                 items=[{k: v for k, v in i.items() if k != "peer"} for i in self.d["items"]])))
 
@@ -120,14 +128,28 @@ class Engine:
         threading.Thread(target=work, daemon=True).start()
 
     def action(self, op, data):
+        if op == "style_demo":
+            tags, _ = simulated(data.get("examples", "")[:3000])
+            return {"tags": tags}
         if op == "preview":
             text = data["text"].strip()
             if not 0 < len(text) <= 1600:
                 raise ApiError("Введи пример сообщения.")
             if PRIVATE.search(text) or HANDOFF.search(text):
                 return {"preview": "Оставлю это сообщение тебе для личного ответа."}
+            with self.profile.lock:
+                cfg = dict(self.d["config"])
+                if data.get("voice"):
+                    peer = self.pilot.voices.find(data["voice"])
+                    cfg["voice"] = self.pilot.voices.instruction(peer)
+                    if not cfg["voice"]:
+                        raise ApiError("У этого чата пока нет активного стиля.")
+                elif data.get("examples"):
+                    _, cfg["voice"] = simulated(data["examples"][:3000])
+                    if not cfg["voice"]:
+                        raise ApiError("Нужны три подходящие реплики, каждая с новой строки.")
             try:
-                result = analyze(text, dict(self.d["config"]), {}, external=True)
+                result = analyze(text, cfg, {}, external=True)
             except Exception:
                 raise ApiError("Не удалось получить ответ. Проверь локальную модель Ollama.")
             if result["handoff"] or not result["reply"] or HANDOFF.search(result["reply"]):
@@ -159,7 +181,12 @@ class Engine:
         cfg = self.d["config"]
         if op == "config":
             k, val = data["key"], data["value"]
-            if k in ("tips", "capture", "auto") and type(val) is bool:
+            if k in ("tips", "capture", "auto", "adapt") and type(val) is bool:
+                if k == "adapt":
+                    if val and not self.pilot.account.get("owner"):
+                        raise ApiError("Подтверди свой аккаунт в Telegram.")
+                    self.d["adapt_since"] = math.ceil(time.time())
+                    self.pilot.cancel()
                 if k == "auto":
                     if val and not self.pilot.account.get("owner"):
                         raise ApiError("Сначала свяжи Telegram с этим компьютером.")
@@ -172,6 +199,23 @@ class Engine:
             elif k != "tone" or val not in STYLES:
                 raise ApiError("Проверь настройку.")
             cfg[k] = val
+        elif op in ("voice_toggle", "voice_forget", "voice_clear"):
+            voices = self.pilot.voices
+            if op == "voice_clear":
+                voices.rows.clear()
+                self.d["config"]["adapt"] = False
+                self.pilot.cancel()
+                return
+            peer = voices.find(data.get("id"))
+            if not peer:
+                raise ApiError("Профиль чата уже удалён.")
+            self.pilot.pending.pop(peer, None)
+            self.pilot.history.pop(peer, None)
+            if op == "voice_forget":
+                del voices.rows[peer]
+            else:
+                row = voices.rows[peer]
+                row["enabled"] = not row["enabled"]
         elif op == "clear":
             self.epoch += 1
             self.d["chat"].clear()
