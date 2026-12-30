@@ -6,13 +6,11 @@ on:
     branches: ["refactor/secure-local-assistant-foundation"]
     paths:
       - ".github/workflows/windows-desktop-preview.yml"
-      - "desktop_app.py"
-      - "desktop_diagnostics.py"
-      - "desktop_events.py"
-      - "desktop_tasks.py"
-      - "desktop_generation.py"
-      - "desktop_logic.py"
-      - "desktop_settings.py"
+      - "desktop_*.py"
+      - "telegram_*.py"
+      - "run_local.py"
+      - "requirements.txt"
+      - "assets/*.png"
       - "local_ai.py"
       - "local_folder_search.py"
       - "local_recent_files.py"
@@ -41,7 +39,7 @@ jobs:
       - name: Probe interactive Tk workspace
         run: python desktop_app.py --gui-self-test
       - name: Build desktop application
-        run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name SherlockAI desktop_app.py
+        run: python -m PyInstaller --noconfirm --clean --windowed --onedir --add-data "assets:assets" --name SherlockAI desktop_app.py
       - name: Verify desktop executable
         shell: pwsh
         run: |
@@ -54,6 +52,10 @@ jobs:
           $process = Start-Process -FilePath ".\\dist\\SherlockAI\\SherlockAI.exe" -ArgumentList "--self-test" -Wait -PassThru
           if ($process.ExitCode -ne 0) {
             throw "Packaged executable self-test failed with exit code $($process.ExitCode)"
+          }
+          $gui = Start-Process -FilePath ".\dist\SherlockAI\SherlockAI.exe" -ArgumentList "--gui-self-test" -Wait -PassThru
+          if ($gui.ExitCode -ne 0) {
+            throw "Packaged GUI self-test failed with exit code $($gui.ExitCode)"
           }
       - name: Upload Windows preview
         uses: actions/upload-artifact@v4

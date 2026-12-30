@@ -7,44 +7,21 @@ from offline_workspace import OfflineWorkspace
 from task_overview import task_bucket
 from desktop_settings import workspace_window_metrics
 
+from desktop_theme import (
+    BACKGROUND as BG, SURFACE as PANEL, TEXT as FG, INPUT, MUTED, ACCENT, FONT,
+    Action, configure_theme, icon,
+)
+from desktop_projects import ProjectDialogs
 
-BG = "#0b1020"
-PANEL = "#151d32"
-INPUT = "#1e2942"
-FG = "#e7eaf2"
-MUTED = "#98a6c4"
-ACCENT = "#8b9eff"
-
-
-def configure_dark_theme(window):
-    style = ttk.Style(window)
-    style.theme_use("clam")
-    style.configure("Sherlock.TFrame", background=BG)
-    style.configure("Sherlock.TNotebook", background=BG, borderwidth=0)
-    style.configure("Sherlock.TNotebook.Tab", background=INPUT, foreground=FG,
-                    padding=(18, 10), font=("Segoe UI", 10))
-    style.map("Sherlock.TNotebook.Tab", background=[("selected", PANEL), ("active", PANEL)],
-              foreground=[("selected", ACCENT)])
-    style.configure("Sherlock.Treeview", background=PANEL, fieldbackground=PANEL,
-                    foreground=FG, rowheight=32, borderwidth=0,
-                    font=("Segoe UI", 10))
-    style.map("Sherlock.Treeview", background=[("selected", "#35446e")],
-              foreground=[("selected", "#ffffff")])
-    style.configure("Sherlock.Treeview.Heading", background=INPUT, foreground=MUTED,
-                    font=("Segoe UI", 10, "bold"), padding=9, relief="flat")
-    style.map("Sherlock.Treeview.Heading", background=[("active", "#293757")])
-    style.configure("Sherlock.TCombobox", fieldbackground=INPUT, background=INPUT,
-                    foreground=FG, arrowcolor=FG, padding=6)
-    style.map("Sherlock.TCombobox", fieldbackground=[("readonly", INPUT)],
-              foreground=[("readonly", FG)])
-    style.configure("Sherlock.TButton", background=INPUT, foreground=FG,
-                    padding=(13, 9), borderwidth=0, font=("Segoe UI", 10))
-    style.map("Sherlock.TButton", background=[("active", "#34456e"),
-                                              ("pressed", "#34456e")],
-              foreground=[("disabled", MUTED)])
+SECTIONS = (
+    ("Задачи", "Планируй сроки и отслеживай задачи по проектам."),
+    ("Заметки", "Личные записи хранятся на компьютере. Открой запись двойным щелчком."),
+    ("Память", "Шерлок учитывает эти факты в ответах. Ты решаешь, что сохранить."),
+    ("История", "Здесь доступны диалоги, сохранённые вручную в чате."),
+)
 
 
-class WorkspaceWindow:
+class WorkspaceWindow(ProjectDialogs):
     def __init__(self, window, initial_tab=0, embedded=False, on_open_conversation=None):
         self.window = window
         self.store = OfflineWorkspace()
@@ -59,14 +36,17 @@ class WorkspaceWindow:
             window.minsize(*minimum_size)
             window.protocol("WM_DELETE_WINDOW", self.close)
         window.configure(bg=BG)
-        configure_dark_theme(window)
-        tk.Label(window, text="Личное пространство", font=("Segoe UI", 20, "bold"),
-                 bg=BG, fg=FG).pack(anchor="w", padx=20, pady=(18, 3))
-        tk.Label(window, text="Хранятся только на этом компьютере · Telegram не требуется",
-                 bg=BG, fg=MUTED).pack(anchor="w", padx=20, pady=(0, 14))
-        tabs = ttk.Notebook(window, style="Sherlock.TNotebook")
-        self.tabs = tabs
-        tabs.pack(fill="both", expand=True, padx=18, pady=(0, 18))
+        if not embedded:
+            configure_theme(window)
+        self.title = tk.Label(window, text=SECTIONS[0][0], font=(FONT, -27, "bold"), bg=BG, fg=FG)
+        self.caption = tk.Label(window, text=SECTIONS[0][1], font=(FONT, -14), bg=BG, fg=MUTED)
+        if embedded:
+            self.title.pack(anchor="w", padx=28, pady=(24, 4))
+            self.caption.pack(anchor="w", padx=28, pady=(0, 15))
+        self.status = tk.Label(window, text="", bg=BG, fg=MUTED, font=(FONT, -12))
+        self.status.pack(side="bottom", anchor="w", padx=28, pady=(0, 12))
+        tabs = self.tabs = ttk.Notebook(window, style="Embedded.TNotebook" if embedded else "Sherlock.TNotebook")
+        tabs.pack(fill="both", expand=True, padx=18 if embedded else 6, pady=(0, 5))
         self.task_frame = ttk.Frame(tabs, style="Sherlock.TFrame")
         self.note_frame = ttk.Frame(tabs, style="Sherlock.TFrame")
         self.memory_frame = ttk.Frame(tabs, style="Sherlock.TFrame")
@@ -76,28 +56,47 @@ class WorkspaceWindow:
         tabs.add(self.memory_frame, text="Память")
         tabs.add(self.history_frame, text="История")
         tabs.select(initial_tab if initial_tab in (0, 1, 2, 3) else 0)
-        self._controls(self.task_frame, (("Добавить задачу", self.add_task),
-                                         ("Изменить задачу", self.edit_task_details),
-                                         ("Длительность", self.edit_task_estimate),
-                                         ("Выполнено", self.complete_task),
-                                         ("Вернуть", self.restore_task),
-                                         ("Удалить", self.delete_task),
-                                         ("Отменить удаление", self.undo_delete_task),
-                                         ("Архив задач", self.open_task_archive),
-                                         ("Обзор проектов", self.open_project_overview)))
+        self.build_tasks()
+        self.build_editor("note")
+        self.build_editor("memory")
+        self.history_search = self._search_bar(self.history_frame, "Поиск по названию")
+        self.history_search.trace_add("write", lambda *_args: self.refresh())
+        self.history_empty = tk.Label(self.history_frame, bg=PANEL, fg=MUTED, padx=14, pady=12)
+        self._controls(self.history_frame, (("Открыть", self.open_conversation),
+                                            ("Удалить", self.delete_conversation)))
+        self.conversations = self._table(self.history_frame, ("Название", "Дата"), (450, 160))
+        self.conversations.bind("<Double-1>", lambda _event: self.open_conversation())
+        self.select_tab(initial_tab)
+        if not embedded:
+            tabs.bind("<<NotebookTabChanged>>", lambda _: self.refresh())
+
+    def build_tasks(self):
         quick_task = tk.Frame(self.task_frame, bg=BG)
-        quick_task.pack(fill="x", padx=10, pady=(0, 8))
-        self.quick_task_title = tk.Entry(
-            quick_task, bg=INPUT, fg=FG, insertbackground=FG, relief="flat",
-            font=("Segoe UI", 10),
-        )
-        self.quick_task_title.pack(side="left", fill="x", expand=True, ipady=8)
+        quick_task.pack(fill="x", padx=10, pady=(4, 12))
+        Action(quick_task, "Добавить", "plus", self.add_quick_task, primary=True,
+               width=137).pack(side="right", padx=(10, 0))
+        self.quick_task_title = tk.Entry(quick_task, bg=INPUT, fg=FG, insertbackground=FG,
+                                         relief="flat", font=(FONT, -15))
+        self.quick_task_title.pack(side="left", fill="x", expand=True, ipady=9)
         self.quick_task_title.bind("<Return>", self.add_quick_task)
-        tk.Button(
-            quick_task, text="+ Добавить", command=self.add_quick_task,
-            bg=ACCENT, fg=BG, activebackground="#a8b6ff", relief="flat",
-            padx=12, pady=7, font=("Segoe UI", 10, "bold"),
-        ).pack(side="right", padx=(8, 0))
+        self._placeholder(self.quick_task_title, "Название новой задачи")
+        bar = tk.Frame(self.task_frame, bg=BG)
+        bar.pack(fill="x", padx=10, pady=(0, 12))
+        actions = (("Изменить", self.edit_task_details), ("Выполнено", self.complete_task),
+                   ("Вернуть", self.restore_task), ("Проекты", self.open_project_overview))
+        for label, callback in actions:
+            Action(bar, label, None, callback, width=106, height=35).pack(side="left", padx=(0, 6))
+        more = tk.Menubutton(bar, text="Ещё  ▾", bg=INPUT, fg=FG, padx=12, pady=7,
+                             activebackground=PANEL, activeforeground=FG, cursor="hand2", takefocus=True)
+        menu = tk.Menu(more, tearoff=False, bg=INPUT, fg=FG, activebackground=ACCENT, activeforeground=BG)
+        for label, callback in (("Добавить с параметрами", self.add_task),
+                                ("Длительность", self.edit_task_estimate),
+                                ("Архив задач", self.open_task_archive),
+                                ("Отменить удаление", self.undo_delete_task),
+                                ("Удалить", self.delete_task)):
+            menu.add_command(label=label, command=callback)
+        more.configure(menu=menu)
+        more.pack(side="left")
         filters = tk.Frame(self.task_frame, bg=BG)
         filters.pack(fill="x", padx=10, pady=(0, 4))
         tk.Label(filters, text="Показывать:", bg=BG, fg=MUTED,
@@ -128,137 +127,106 @@ class WorkspaceWindow:
             font=("Segoe UI", 10),
         )
         self.tasks_hint.pack(fill="x", padx=10, pady=(0, 3))
-        self.tasks = self._table(self.task_frame, ("Состояние", "Задача", "Приоритет", "Срок", "Оценка"), (115, 330, 100, 115, 85))
+        self.tasks = self._table(self.task_frame, ("Состояние", "Задача", "Приоритет", "Срок", "Оценка"), (135, 230, 102, 117, 81))
         self.tasks.tag_configure("overdue", foreground="#ffb0a5")
         self.tasks.tag_configure("today", foreground="#ffd38a")
         self.tasks.tag_configure("done", foreground="#98e7c9")
         self.tasks.tag_configure("high", foreground="#f8c978")
         self.tasks.bind("<Double-1>", lambda _event: self.edit_task_details())
         self.tasks.bind("<space>", self.toggle_task_shortcut)
-        self.note_search = self._search_bar(self.note_frame, "Поиск по заметкам…")
-        self.notes_empty = tk.Label(
-            self.note_frame, text="Заметок пока нет. Нажми «Новая», чтобы создать первую.",
-            bg=PANEL, fg=MUTED, anchor="w", padx=14, pady=10,
-        )
-        self.notes = self._table(self.note_frame, ("Заметка",), (650,))
-        self.memory_search = self._search_bar(self.memory_frame, "Поиск по памяти…")
-        self.memory_empty = tk.Label(
-            self.memory_frame,
-            text="Память пуста. Сохраняются только факты, которые ты добавишь сам.",
-            bg=PANEL, fg=MUTED, anchor="w", padx=14, pady=10,
-        )
-        self.memories = self._table(self.memory_frame, ("Сохранённый факт",), (650,))
-        self.note_search.trace_add("write", lambda *_args: self.refresh())
-        self.memory_search.trace_add("write", lambda *_args: self.refresh())
-        self.history_search = self._search_bar(self.history_frame, "Поиск по названию…")
-        self.history_empty = tk.Label(
-            self.history_frame, text="Сохранённых разговоров пока нет.",
-            bg=PANEL, fg=MUTED, anchor="w", padx=14, pady=10,
-        )
-        self.conversations = self._table(self.history_frame, ("Название", "Дата"), (450, 160))
-        self.history_search.trace_add("write", lambda *_args: self.refresh())
-        self._controls(self.note_frame, (("Новая", self.add_note),
-                                         ("Изменить", self.edit_note),
-                                         ("Сохранить", self.save_note),
-                                         ("Удалить", self.delete_note)))
-        self.editing_note_id = None
-        self.note_baseline = ""
-        self.note_hint = tk.Label(self.note_frame, text="Новая заметка · до 1000 символов",
-                                  bg=BG, fg=MUTED, anchor="w")
-        self.note_hint.pack(fill="x", padx=18, pady=(0, 5))
-        self.note_editor = tk.Text(self.note_frame, height=5, bg=INPUT, fg=FG,
-                                   insertbackground=FG, wrap="word", relief="flat",
-                                   font=("Segoe UI", 10), padx=12, pady=9)
-        self.note_editor.pack(fill="x", padx=18, pady=(0, 3))
-        note_help = tk.Frame(self.note_frame, bg=BG)
-        note_help.pack(fill="x", padx=18, pady=(0, 10))
-        tk.Label(note_help, text="Ctrl+S — сохранить · Ctrl+N — новая",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-        self.note_counter = tk.Label(note_help, text="0 / 1000",
-                                     bg=BG, fg=MUTED, font=("Segoe UI", 9))
-        self.note_counter.pack(side="right")
-        self.note_editor.bind("<KeyRelease>", lambda _event: self.refresh_editor_counters())
-        self.note_editor.bind("<Control-s>", lambda _event: self.editor_shortcut(self.save_note))
-        self.note_editor.bind("<Control-n>", lambda _event: self.editor_shortcut(self.add_note))
-        self.note_editor.bind("<Control-Return>", lambda _event: self.editor_shortcut(self.save_note))
-        self.notes.bind("<Double-1>", lambda _event: self.edit_note())
-        self._controls(self.memory_frame, (("Новый факт", self.new_memory),
-                                          ("Изменить", self.edit_memory),
-                                          ("Сохранить", self.save_memory),
-                                          ("Удалить", self.delete_memory)))
-        self.editing_memory_id = None
-        self.memory_baseline = ""
-        self.memory_hint = tk.Label(self.memory_frame,
-                                    text="Память сохраняется только по твоему решению · до 500 символов",
-                                    bg=BG, fg=MUTED, anchor="w")
-        self.memory_hint.pack(fill="x", padx=18, pady=(0, 5))
-        self.memory_editor = tk.Text(self.memory_frame, height=4, bg=INPUT, fg=FG,
-                                     insertbackground=FG, wrap="word", relief="flat",
-                                     font=("Segoe UI", 10), padx=12, pady=9)
-        self.memory_editor.pack(fill="x", padx=18, pady=(0, 3))
-        memory_help = tk.Frame(self.memory_frame, bg=BG)
-        memory_help.pack(fill="x", padx=18, pady=(0, 10))
-        tk.Label(memory_help, text="Ctrl+S — сохранить · Ctrl+N — новый факт",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-        self.memory_counter = tk.Label(memory_help, text="0 / 500",
-                                       bg=BG, fg=MUTED, font=("Segoe UI", 9))
-        self.memory_counter.pack(side="right")
-        self.memory_editor.bind("<KeyRelease>", lambda _event: self.refresh_editor_counters())
-        self.memory_editor.bind("<Control-s>", lambda _event: self.editor_shortcut(self.save_memory))
-        self.memory_editor.bind("<Control-n>", lambda _event: self.editor_shortcut(self.new_memory))
-        self.memory_editor.bind("<Control-Return>", lambda _event: self.editor_shortcut(self.save_memory))
-        self.memories.bind("<Double-1>", lambda _event: self.edit_memory())
-        self._controls(self.history_frame, (("Открыть", self.open_conversation),
-                                           ("Удалить", self.delete_conversation)))
-        tk.Label(self.history_frame,
-                 text="Сохраняются только диалоги, для которых ты нажал «Сохранить диалог».",
-                 bg=BG, fg=MUTED).pack(anchor="w", padx=18, pady=(0, 12))
-        self.conversations.bind("<Double-1>", lambda _event: self.open_conversation())
-        self.status = tk.Label(window, text="", bg=BG, fg=MUTED,
-                               font=("Segoe UI", 9))
-        self.status.pack(anchor="w", padx=20, pady=(0, 9))
-        self.refresh()
+
+    def build_editor(self, kind):
+        note = kind == "note"
+        frame = self.note_frame if note else self.memory_frame
+        listing = tk.Frame(frame, bg=BG)
+        listing.place(x=0, y=0, relwidth=.43, relheight=1)
+        writing = tk.Frame(frame, bg=BG)
+        writing.place(relx=.43, relwidth=.57, relheight=1)
+        query = self._search_bar(listing, "Поиск по заметкам" if note else "Поиск по памяти")
+        query.trace_add("write", lambda *_args: self.refresh())
+        empty = tk.Label(listing, bg=PANEL, fg=MUTED, wraplength=200, justify="left", padx=12, pady=12)
+        table = self._table(listing, ("Заметка" if note else "Сохранённый факт",), (180,))
+        create = self.add_note if note else self.new_memory
+        edit = self.edit_note if note else self.edit_memory
+        save = self.save_note if note else self.save_memory
+        remove = self.delete_note if note else self.delete_memory
+        table.bind("<Double-1>", lambda _: edit())
+        table.bind("<Return>", lambda _: edit())
+        self._controls(listing, (("Изменить", edit), ("Удалить", remove)))
+        self._controls(writing, (("Новая" if note else "Новый факт", create), ("Сохранить", save)))
+        hint = tk.Label(writing, text="Новая заметка" if note else "Новый факт", bg=BG, fg=MUTED,
+                        font=(FONT, -13), anchor="w", justify="left", wraplength=240)
+        hint.pack(fill="x", padx=12, pady=(0, 8))
+        footer = tk.Frame(writing, bg=BG)
+        footer.pack(side="bottom", fill="x", padx=12, pady=8)
+        tk.Label(footer, text="Ctrl + S   сохранить", bg=BG, fg=MUTED, font=(FONT, -12)).pack(side="left")
+        counter = tk.Label(footer, text="0 / 1000" if note else "0 / 500", bg=BG, fg=MUTED, font=(FONT, -12))
+        counter.pack(side="right")
+        editor = tk.Text(writing, bg=PANEL, fg=FG, insertbackground=FG, wrap="word",
+                         relief="flat", font=(FONT, -15), padx=15, pady=15, spacing2=4)
+        editor.pack(fill="both", expand=True, padx=10)
+        editor.bind("<KeyRelease>", lambda _: self.refresh_editor_counters())
+        editor.bind("<Control-s>", lambda _: self.editor_shortcut(save))
+        editor.bind("<Control-n>", lambda _: self.editor_shortcut(create))
+        editor.bind("<Control-Return>", lambda _: self.editor_shortcut(save))
+        if note:
+            self.note_editor, self.notes, self.note_search = editor, table, query
+            self.notes_empty, self.note_hint, self.note_counter = empty, hint, counter
+            self.editing_note_id, self.note_baseline = None, ""
+        else:
+            self.memory_editor, self.memories, self.memory_search = editor, table, query
+            self.memory_empty, self.memory_hint, self.memory_counter = empty, hint, counter
+            self.editing_memory_id, self.memory_baseline = None, ""
+
+    @staticmethod
+    def _placeholder(entry, text):
+        hint = tk.Label(entry, text=text, bg=INPUT, fg=MUTED, font=(FONT, -13), cursor="xterm")
+        hint.bind("<Button-1>", lambda _: entry.focus_set())
+
+        def update(_=None):
+            if entry.get() or entry.focus_get() == entry:
+                hint.place_forget()
+            else:
+                hint.place(x=8, rely=.5, anchor="w")
+        entry.bind("<FocusIn>", update)
+        entry.bind("<FocusOut>", update)
+        update()
+        return update
 
     @staticmethod
     def _search_bar(parent, prompt):
-        search_row = tk.Frame(parent, bg=BG)
-        search_row.pack(fill="x", padx=10, pady=(8, 0))
-        tk.Label(search_row, text="⌕", bg=BG, fg=MUTED,
-                 font=("Segoe UI", 13)).pack(side="left", padx=(0, 8))
+        row = tk.Frame(parent, bg=BG)
+        row.pack(fill="x", padx=10, pady=(8, 8))
         query = tk.StringVar()
-        tk.Entry(search_row, textvariable=query, bg=INPUT, fg=FG,
-                 insertbackground=FG, relief="flat",
-                 font=("Segoe UI", 10)).pack(
-                     side="left", fill="x", expand=True, ipady=7,
-                 )
-        tk.Label(search_row, text=prompt, bg=BG, fg=MUTED,
-                 font=("Segoe UI", 9)).pack(side="right", padx=(9, 0))
+        tk.Label(row, image=icon(row, "search"), bg=BG).pack(side="left", padx=(0, 8))
+        entry = tk.Entry(row, textvariable=query, bg=INPUT, fg=FG, insertbackground=FG, relief="flat")
+        entry.pack(side="left", fill="x", expand=True, ipady=7)
+        update = WorkspaceWindow._placeholder(entry, prompt)
+        query.trace_add("write", lambda *_: update())
         return query
 
     @staticmethod
     def _table(parent, labels, widths):
         tree = ttk.Treeview(parent, columns=labels, show="headings", selectmode="browse",
-                            style="Sherlock.Treeview")
+                            height=2, style="Sherlock.Treeview")
         for label, width in zip(labels, widths):
-            tree.heading(label, text=label)
-            tree.column(label, width=width, anchor="w")
+            tree.heading(label, text=label, anchor="w")
+            tree.column(label, width=width, anchor="w", stretch=len(labels) != 5 or label == "Задача")
         tree.pack(fill="both", expand=True, padx=10, pady=10)
         scrollbar = ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
         scrollbar.pack(side="right", fill="y", pady=10, padx=(0, 4), before=tree)
         tree.configure(yscrollcommand=scrollbar.set)
         return tree
 
+
     @staticmethod
     def _controls(parent, buttons):
-        frame = ttk.Frame(parent, style="Sherlock.TFrame")
-        frame.pack(fill="x", padx=10, pady=(8, 7))
-        row = None
-        for index, (text, command) in enumerate(buttons):
-            if index % 3 == 0:
-                row = ttk.Frame(frame, style="Sherlock.TFrame")
-                row.pack(fill="x", pady=(0, 5))
-            ttk.Button(row, text=text, command=command,
-                       style="Sherlock.TButton").pack(side="left", padx=(0, 8))
+        frame = tk.Frame(parent, bg=BG)
+        frame.pack(side="bottom", fill="x", padx=10, pady=(8, 9), before=parent.winfo_children()[0]
+                   if parent.pack_slaves() else None)
+        for text, command in buttons:
+            Action(frame, text, None, command, width=90, height=36,
+                   primary=text in ("Сохранить", "Открыть")).pack(side="left", expand=True, fill="x", padx=2)
 
     def refresh(self):
         selected = self._selected(self.tasks)
@@ -386,7 +354,12 @@ class WorkspaceWindow:
         open_count = sum(not done for _, _, done in tasks)
         overdue_count = sum(task_bucket(task) == "overdue" for task in detailed_tasks)
         today_count = sum(task_bucket(task) == "today" for task in detailed_tasks)
-        self.status.configure(text=f"Открытых: {open_count} · Сегодня: {today_count} · Просрочено: {overdue_count} · Заметок: {len(notes)} · Память: {len(memories)}")
+        summaries = (
+            f"В работе: {open_count}     ·     Сегодня: {today_count}     ·     Просрочено: {overdue_count}",
+            f"Заметок: {len(visible_notes)}", f"Фактов: {len(visible_memories)}",
+            f"Диалогов: {len(visible_conversations)}",
+        )
+        self.status.configure(text=summaries[self.tabs.index("current")])
 
     @staticmethod
     def _selected(table):
@@ -436,7 +409,7 @@ class WorkspaceWindow:
         editor = tk.Toplevel(owner)
         editor.title("Новая задача" if task is None else f"Задача №{task_id}")
         editor.configure(bg=BG)
-        editor.geometry("460x490")
+        editor.geometry("480x530")
         editor.resizable(False, False)
         editor.transient(owner)
         content = tk.Frame(editor, bg=BG, padx=22, pady=18)
@@ -595,233 +568,6 @@ class WorkspaceWindow:
         self.tasks.see(str(task_id))
         self.status.configure(text="Удалённая задача восстановлена.")
 
-    def open_project_overview(self):
-        """Show a local project dashboard with direct navigation to its tasks."""
-        owner = self.window.winfo_toplevel()
-        overview = tk.Toplevel(owner)
-        overview.title("Sherlock AI · Обзор проектов")
-        overview.geometry("990x470")
-        overview.minsize(800, 350)
-        overview.configure(bg=BG)
-        overview.transient(owner)
-        self.project_overview_window = overview
-        tk.Label(overview, text="Обзор проектов", bg=BG, fg=FG,
-                 font=("Segoe UI", 17, "bold")).pack(anchor="w", padx=18, pady=(16, 3))
-        tk.Label(overview, text="Только активные задачи · оценка времени не включает задачи без длительности",
-                 bg=BG, fg=MUTED).pack(anchor="w", padx=18, pady=(0, 12))
-        columns = ("project", "priority", "progress", "total", "open", "done", "overdue", "today", "estimate")
-        table = ttk.Treeview(overview, columns=columns, show="headings",
-                             selectmode="browse", style="Sherlock.Treeview")
-        self.project_overview_table = table
-        for column, title, width in (
-            ("project", "Проект", 185), ("priority", "Важность", 95),
-            ("progress", "Прогресс", 125), ("total", "Всего", 65),
-            ("open", "Открыто", 75), ("done", "Готово", 75),
-            ("overdue", "Просрочено", 105), ("today", "Сегодня", 80),
-            ("estimate", "План", 110),
-        ):
-            table.heading(column, text=title)
-            table.column(column, width=width, anchor="w" if column == "project" else "center")
-        table.pack(fill="both", expand=True, padx=18, pady=(0, 9))
-        table.tag_configure("attention", foreground="#ffb0a5")
-        table.tag_configure("high", foreground="#f8c978")
-        table.tag_configure("finished", foreground="#98e7c9")
-        summary = tk.Label(overview, text="", bg=BG, fg=MUTED)
-        summary.pack(anchor="w", padx=18, pady=(0, 8))
-
-        def reload_items():
-            table.delete(*table.get_children())
-            rows = self.store.list_project_overview()
-            priorities = {name.casefold(): priority for name, _desc, _goal, priority
-                          in self.store.list_project_details()}
-            labels = {"low": "Низкий", "normal": "Обычный", "high": "Высокий"}
-            for index, (project, total, opened, done, overdue, due_today, minutes, unknown) in enumerate(rows):
-                duration = f"{minutes // 60} ч {minutes % 60} мин" if minutes else "0 мин"
-                if unknown:
-                    duration += " + ?"
-                priority = priorities.get(project.casefold(), "normal")
-                percent = round(done * 100 / total) if total else 0
-                filled = min(10, round(percent / 10))
-                progress = f"{'▰' * filled}{'▱' * (10 - filled)} {percent}%"
-                tag = "attention" if overdue else "finished" if total and not opened else (
-                    "high" if priority == "high" else ""
-                )
-                table.insert("", "end", iid=str(index),
-                             values=(project or "Без проекта", labels[priority], progress,
-                                     total, opened, done, overdue, due_today, duration),
-                             tags=(tag,) if tag else ())
-            summary.configure(text=f"Проектов: {sum(bool(row[0]) for row in rows)} · "
-                                   f"Задач: {sum(row[1] for row in rows)}")
-            self._project_overview_names = [row[0] for row in rows]
-
-        def edit_project(create=False):
-            selected = table.selection()
-            existing = self._project_overview_names[int(selected[0])] if selected and not create else ""
-            existing_details = next(
-                (item for item in self.store.list_project_details() if item[0] == existing),
-                None,
-            )
-            editor = tk.Toplevel(overview)
-            editor.title("Sherlock AI · Проект")
-            editor.geometry("540x500")
-            editor.minsize(460, 440)
-            editor.configure(bg=BG)
-            editor.transient(overview)
-            self.project_editor_window = editor
-            tk.Label(editor, text="Новый проект" if not existing else "Карточка проекта",
-                     bg=BG, fg=FG, font=("Segoe UI", 16, "bold")).pack(
-                         anchor="w", padx=18, pady=(15, 10))
-            tk.Label(editor, text="Название", bg=BG, fg=MUTED).pack(anchor="w", padx=18)
-            name_input = tk.Entry(editor, bg=INPUT, fg=FG, insertbackground=FG, relief="flat")
-            name_input.pack(fill="x", padx=18, pady=(3, 10), ipady=7)
-            name_input.insert(0, existing)
-            if existing:
-                name_input.configure(state="disabled")
-            tk.Label(editor, text="Описание", bg=BG, fg=MUTED).pack(anchor="w", padx=18)
-            description_input = tk.Text(editor, height=3, bg=INPUT, fg=FG,
-                                        insertbackground=FG, relief="flat", wrap="word")
-            description_input.pack(fill="x", padx=18, pady=(3, 10))
-            tk.Label(editor, text="Цель проекта", bg=BG, fg=MUTED).pack(anchor="w", padx=18)
-            goal_input = tk.Text(editor, height=3, bg=INPUT, fg=FG,
-                                  insertbackground=FG, relief="flat", wrap="word")
-            goal_input.pack(fill="x", padx=18, pady=(3, 10))
-            tk.Label(editor, text="Приоритет проекта", bg=BG, fg=MUTED).pack(
-                anchor="w", padx=18)
-            priority_labels = {"Низкий": "low", "Обычный": "normal", "Высокий": "high"}
-            priority_values = {value: label for label, value in priority_labels.items()}
-            priority_picker = ttk.Combobox(editor, state="readonly",
-                                          values=tuple(priority_labels),
-                                          style="Sherlock.TCombobox")
-            priority_picker.pack(fill="x", padx=18, pady=(3, 10))
-            priority_picker.set(priority_values.get(
-                existing_details[3] if existing_details else "normal", "Обычный"
-            ))
-            if existing_details:
-                description_input.insert("1.0", existing_details[1])
-                goal_input.insert("1.0", existing_details[2])
-
-            def save():
-                try:
-                    self.store.save_project(
-                        existing or name_input.get(),
-                        description_input.get("1.0", "end-1c"),
-                        goal_input.get("1.0", "end-1c"),
-                        priority_labels[priority_picker.get()],
-                    )
-                except ValueError as exc:
-                    messagebox.showerror("Ошибка проекта", str(exc), parent=editor)
-                    return
-                reload_items()
-                self.refresh()
-                self.status.configure(text="Проект сохранён на этом компьютере.")
-                editor.destroy()
-
-            tk.Button(editor, text="Сохранить проект", command=save,
-                      bg=ACCENT, fg=BG, relief="flat", padx=14, pady=9).pack(
-                          anchor="w", padx=18, pady=(4, 12))
-            editor.bind("<Escape>", lambda _event: editor.destroy())
-            name_input.focus_set()
-
-        def open_selected(_event=None):
-            selection = table.selection()
-            if not selection:
-                return
-            name = self._project_overview_names[int(selection[0])]
-            self.project_filter.set(name or "Без проекта")
-            self.task_filter.set("Все")
-            self.task_search.set("")
-            self.refresh()
-            self.select_tab(0)
-            overview.destroy()
-            self.status.configure(text=f"Открыты задачи проекта: {name or 'Без проекта'}.")
-
-        reload_items()
-        controls = tk.Frame(overview, bg=BG)
-        controls.pack(fill="x", padx=18, pady=(0, 14))
-        tk.Button(controls, text="Открыть задачи проекта", command=open_selected,
-                  bg=ACCENT, fg=BG, relief="flat", padx=14, pady=8).pack(side="left")
-        tk.Button(controls, text="+ Проект", command=lambda: edit_project(True),
-                  bg=PANEL, fg=FG, relief="flat", padx=12, pady=8).pack(side="left", padx=8)
-        tk.Button(controls, text="Обновить", command=reload_items,
-                  bg=PANEL, fg=FG, relief="flat", padx=12, pady=8).pack(side="left", padx=8)
-        tk.Button(controls, text="Закрыть", command=overview.destroy,
-                  bg=PANEL, fg=FG, relief="flat", padx=12, pady=8).pack(side="right")
-        tk.Button(controls, text="Описание / цель", command=edit_project,
-                  bg=PANEL, fg=FG, relief="flat", padx=12, pady=8).pack(side="left")
-        table.bind("<Double-1>", open_selected)
-        overview.bind("<Escape>", lambda _event: overview.destroy())
-
-    def open_task_archive(self):
-        """Browse and restore any deleted task without permanent deletion."""
-        owner = self.window.winfo_toplevel()
-        archive = tk.Toplevel(owner)
-        archive.title("Sherlock AI · Архив задач")
-        archive.geometry("700x430")
-        archive.minsize(550, 340)
-        archive.configure(bg=BG)
-        archive.transient(owner)
-        self.archive_window = archive
-        tk.Label(archive, text="Архив удалённых задач", bg=BG, fg=FG,
-                 font=("Segoe UI", 17, "bold")).pack(anchor="w", padx=18, pady=(16, 3))
-        tk.Label(archive, text="Задачи хранятся локально. Выбери запись для восстановления.",
-                 bg=BG, fg=MUTED).pack(anchor="w", padx=18, pady=(0, 8))
-        query = tk.StringVar(archive)
-        self.archive_query = query
-        search = tk.Entry(archive, textvariable=query, bg=INPUT, fg=FG,
-                          insertbackground=FG, relief="flat")
-        search.pack(fill="x", padx=18, ipady=7, pady=(0, 8))
-        table = ttk.Treeview(archive, columns=("title", "priority", "deleted"),
-                             show="headings", selectmode="browse",
-                             style="Sherlock.Treeview")
-        self.archive_table = table
-        for column, label, width in (
-            ("title", "Задача", 350),
-            ("priority", "Приоритет", 100),
-            ("deleted", "Удалена", 145),
-        ):
-            table.heading(column, text=label)
-            table.column(column, width=width, anchor="w")
-        table.pack(fill="both", expand=True, padx=18, pady=(0, 8))
-        priority_labels = {"low": "Низкий", "normal": "Обычный", "high": "Высокий"}
-
-        def reload_items(*_args):
-            table.delete(*table.get_children())
-            needle = query.get().strip().casefold()
-            for archive_id, title, _done, priority, _due, _minutes, deleted_at in self.store.list_deleted_tasks():
-                if needle in title.casefold():
-                    table.insert("", "end", iid=str(archive_id),
-                                 values=(title, priority_labels.get(priority, "Обычный"), deleted_at))
-        query.trace_add("write", reload_items)
-        reload_items()
-
-        def restore_selected(_event=None):
-            selected = table.selection()
-            if not selected:
-                self.status.configure(text="Выбери задачу в архиве.")
-                return
-            task_id = self.store.restore_deleted_task(int(selected[0]))
-            if task_id is None:
-                reload_items()
-                self.status.configure(text="Запись уже отсутствует в архиве.")
-                return
-            self.task_filter.set("Все")
-            self.task_search.set("")
-            self.refresh()
-            self.tasks.selection_set(str(task_id))
-            self.tasks.see(str(task_id))
-            reload_items()
-            self.status.configure(text="Задача восстановлена из архива.")
-
-        controls = tk.Frame(archive, bg=BG)
-        controls.pack(fill="x", padx=18, pady=(0, 14))
-        tk.Button(controls, text="Восстановить выбранную", command=restore_selected,
-                  bg=ACCENT, fg=BG, relief="flat", padx=14, pady=8).pack(side="left")
-        tk.Button(controls, text="Закрыть", command=archive.destroy,
-                  bg=PANEL, fg=FG, relief="flat", padx=12, pady=8).pack(side="right")
-        table.bind("<Double-1>", restore_selected)
-        archive.bind("<Escape>", lambda _event: archive.destroy())
-        search.focus_set()
-
     @staticmethod
     def editor_shortcut(callback):
         callback()
@@ -975,7 +721,10 @@ class WorkspaceWindow:
             self.refresh()
 
     def select_tab(self, index):
-        self.tabs.select(index if index in (0, 1, 2, 3) else 0)
+        index = index if index in (0, 1, 2, 3) else 0
+        self.title.configure(text=SECTIONS[index][0])
+        self.caption.configure(text=SECTIONS[index][1])
+        self.tabs.select(index)
         self.refresh()
 
     def close(self):

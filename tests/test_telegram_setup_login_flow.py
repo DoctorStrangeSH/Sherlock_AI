@@ -1,63 +1,135 @@
-"""Regression: onboarding must not implicitly call Telethon.start()."""
-import ast
-from pathlib import Path
+"""Simulate delivery, expiry and account checks without credentials or network."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+import telegram_login as login
+import telegram_setup as cli
 
 
-class TelegramLoginFlowTests(unittest.TestCase):
+def delivery(key, timeout=0, fallback=True):
+    return SimpleNamespace(
+        type=type("SentCodeTypeApp", (), {})(),
+        next_type=type("CodeTypeSms", (), {})() if fallback else None,
+        timeout=timeout, phone_code_hash=key,
+    )
+
+
+class TelegramLoginFlowTests(unittest.IsolatedAsyncioTestCase):
     def test_delivery_helpers_show_fallback_without_exposing_hash(self):
-        import telegram_setup
+        sent = delivery("must-not-be-printed", 75)
+        self.assertIn("служебный чат Telegram", cli.delivery_hint(sent))
+        self.assertEqual(cli.next_delivery_hint(sent), "SMS")
+        self.assertEqual(cli.delivery_timeout(sent), 75)
+        self.assertNotIn(sent.phone_code_hash, cli.delivery_hint(sent))
 
-        from types import SimpleNamespace
+    async def test_resend_uses_new_hash_and_waits_only_remaining_time(self):
+        client = AsyncMock()
+        first = delivery("old", 75)
+        client.send_code_request.return_value = first
+        events = []
 
-        sent = SimpleNamespace(
-            type=type("SentCodeTypeApp", (), {})(),
-            next_type=type("CodeTypeSms", (), {})(),
-            timeout=75,
-            phone_code_hash="must-not-be-printed",
-        )
-        self.assertIn("служебный чат Telegram", telegram_setup.delivery_hint(sent))
-        self.assertEqual(telegram_setup.next_delivery_hint(sent), "SMS")
-        self.assertEqual(telegram_setup.delivery_timeout(sent), 75)
-        self.assertNotIn(sent.phone_code_hash, telegram_setup.delivery_hint(sent))
+        async def resend(*args):
+            events.append("resend")
+            return delivery("new")
 
-    def test_resend_waits_for_telegram_timeout_before_request(self):
-        import ast
-        from pathlib import Path
+        async def wait(seconds):
+            events.append(seconds)
 
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "telegram_setup.py").read_text(encoding="utf-8"))
-        authorize = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "authorize")
-        source = ast.unparse(authorize)
-        self.assertLess(source.index("time.sleep(timeout)"), source.index("request_alternative_code(client, phone, sent)"))
-        self.assertIn("if timeout:", source)
+        with patch.object(cli, "getpass", side_effect=["r", "12345"]), \
+             patch.object(cli, "time", monotonic=Mock(side_effect=[10, 52, 86])), \
+             patch.object(cli, "request_alternative_code", side_effect=resend) as retry, \
+             patch.object(cli.asyncio, "sleep", side_effect=wait):
+            await cli.authorize_phone(client, "+123")
+        retry.assert_awaited_once_with(client, "+123", first)
+        self.assertEqual(events, [33, "resend"])
+        client.sign_in.assert_awaited_once_with(phone="+123", code="12345", phone_code_hash="new")
 
-    def test_qr_login_is_available_without_phone_code_request(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "telegram_setup.py").read_text(encoding="utf-8"))
-        auth = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "authorize")
-        source = ast.unparse(auth)
-        self.assertIn("await authorize_with_qr(client)", source)
-        self.assertIn("Способ входа", source)
-        self.assertIn("await client.send_code_request(phone)", source)
+    async def test_missing_code_switches_to_qr_without_resend(self):
+        client = AsyncMock()
+        client.send_code_request.return_value = delivery("old", fallback=False)
+        with patch.object(cli, "getpass", return_value="q"), \
+             patch.object(cli, "scan_qr") as scan, patch.object(cli, "request_alternative_code") as retry:
+            await cli.authorize_phone(client, "+123")
+        retry.assert_not_awaited()
+        scan.assert_awaited_once_with(client, cli.show_qr)
+        client.sign_in.assert_not_called()
 
-    def test_qr_flow_waits_for_scan_and_supports_two_step_password(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "telegram_setup.py").read_text(encoding="utf-8"))
-        qr = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "authorize_with_qr")
-        source = ast.unparse(qr)
-        self.assertIn("await client.qr_login()", source)
-        self.assertIn("await login.wait(timeout=120)", source)
-        self.assertIn("SessionPasswordNeededError", source)
-        self.assertIn("await client.sign_in(password=", source)
+    async def test_no_fallback_without_telegram_permission(self):
+        with self.assertRaises(RuntimeError):
+            await cli.request_alternative_code(AsyncMock(), "+123", delivery("secret", fallback=False))
 
-    def test_explicit_connect_precedes_phone_code_request(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "telegram_setup.py").read_text(encoding="utf-8"))
-        auth = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "authorize")
-        source = ast.unparse(auth)
-        self.assertIn("await client.connect()", source)
-        self.assertIn("await client.send_code_request(phone)", source)
-        self.assertLess(source.index("await client.connect()"), source.index("await client.send_code_request(phone)"))
-        self.assertNotIn("async with TelegramClient", source)
-        self.assertIn("await client.disconnect()", source)
+    async def test_qr_listener_precedes_display_and_refreshes_on_expiry(self):
+        log = []
+        client = AsyncMock()
+        first = SimpleNamespace(url="first")
+        second = SimpleNamespace(url="second")
 
+        async def qr():
+            token = second if log else first
+            token.expires = datetime.now(timezone.utc) + timedelta(seconds=30)
 
-if __name__ == "__main__":
-    unittest.main()
+            async def wait():
+                log.append("listening")
+                await asyncio.sleep(0)
+                if token is first:
+                    token.expires = datetime.now(timezone.utc)
+                    raise asyncio.TimeoutError
+            token.wait = wait
+            return token
+
+        client.qr_login.side_effect = qr
+        await login.scan_qr(client, lambda url, deadline: log.append(url))
+        self.assertEqual(log, ["listening", "first", "listening", "second"])
+        client.send_code_request.assert_not_called()
+
+    async def test_qr_refresh_is_bounded(self):
+        token = SimpleNamespace(url="qr", expires=None)
+        async def wait():
+            await asyncio.sleep(0)
+            token.expires = datetime.now(timezone.utc)
+            raise asyncio.TimeoutError
+        token.wait = wait
+        client = AsyncMock()
+        token.expires = datetime.now(timezone.utc) + timedelta(seconds=30)
+        client.qr_login.return_value = token
+        with self.assertRaises(login.LoginProblem):
+            await login.scan_qr(client, Mock(), attempts=1)
+        client.qr_login.assert_awaited_once()
+
+    async def test_reject_bot_and_wrong_owner(self):
+        client = AsyncMock()
+        for bot, owner in ((True, 123), (False, 999)):
+            client.get_me.return_value = SimpleNamespace(id=123, bot=bot)
+            with self.assertRaises(login.LoginProblem):
+                await login.verify_account(client, owner)
+
+    async def test_session_check_cannot_trigger_implicit_login(self):
+        client = AsyncMock()
+        client.is_user_authorized.return_value = False
+        with patch.dict("sys.modules", {
+            "telethon": SimpleNamespace(TelegramClient=Mock(return_value=client)),
+            "telethon.sessions": SimpleNamespace(StringSession=Mock()),
+        }):
+            with self.assertRaises(login.LoginProblem):
+                await login.check_saved(dict(TELEGRAM_API_ID="42", TELEGRAM_API_HASH="a"*32,
+                                             TELEGRAM_SESSION_STRING="placeholder", TELEGRAM_OWNER_ID="1"))
+        client.connect.assert_awaited_once()
+        client.disconnect.assert_awaited_once()
+        client.__aenter__.assert_not_called()
+        client.start.assert_not_called()
+        client.send_code_request.assert_not_called()
+
+    async def test_connect_failure_disconnects(self):
+        client = AsyncMock()
+        client.connect.side_effect = OSError
+        with patch.dict("sys.modules", {
+            "telethon": SimpleNamespace(TelegramClient=Mock(return_value=client)),
+            "telethon.sessions": SimpleNamespace(StringSession=Mock()),
+        }):
+            with self.assertRaises(OSError):
+                async with login.connection(42, "a"*32, {}):
+                    self.fail("Failed to connect")
+        client.disconnect.assert_awaited_once()
