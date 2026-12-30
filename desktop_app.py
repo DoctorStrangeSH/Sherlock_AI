@@ -250,6 +250,9 @@ class SherlockDesktop(DesktopShell, DayPage, FilesPage, PreferencesPage, ChatCom
             try:
                 if event[0] == "telegram":
                     self.telegram.handle(*event[1:])
+                elif event[0] == "telegram_desk":
+                    if self.telegram.desk:
+                        self.telegram.desk.receive(*event[1:])
                 elif event[0] == "chunk":
                     self.stream_has_chunks = True
                     self.append_stream_chunk(event[1])
@@ -459,6 +462,12 @@ class SherlockDesktop(DesktopShell, DayPage, FilesPage, PreferencesPage, ChatCom
             "В поле ввода остался текст, который ты не отправил. Закрыть приложение?",
             parent=self.root,
         ):
+            return
+        desk = self.telegram.desk
+        if desk and desk.pending == "send":
+            messagebox.showinfo("Telegram", "Дождись результата отправки.", parent=self.root)
+            return
+        if desk and not desk.confirm_close():
             return
         if self.workspace_panel is not None and not self.workspace_panel.close():
             return

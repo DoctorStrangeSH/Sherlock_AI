@@ -1,4 +1,4 @@
-"""Private, explicitly initiated Telegram login and read-only session checks."""
+"""Private, explicitly initiated Telegram login and handoff to the verified account."""
 import asyncio
 from contextlib import suppress
 import math
@@ -7,8 +7,9 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from desktop_messages import Messages
 from desktop_theme import (
-    ACCENT, BACKGROUND, FONT, INPUT, MUTED, SUCCESS, SURFACE, TEXT, WARN,
+    ACCENT, BACKGROUND, FONT, INPUT, MUTED, SURFACE, TEXT, WARN,
     Action, heading, panel, scroller,
 )
 from run_local import load_local_environment
@@ -28,8 +29,7 @@ async def wait_password(answers):
 
 async def login_flow(path, setup, publish, answers, cancel_event):
     if setup is None:
-        await check_saved(load_local_environment(path, inherited={}))
-        return
+        return await check_saved(load_local_environment(path, inherited={}))
     if path.exists():
         raise FileExistsError
     import qrcode
@@ -54,6 +54,7 @@ async def login_flow(path, setup, publish, answers, cancel_event):
         if not cancel_event.is_set():
             values = session_values(client, owner, api_id, api_hash, network)
             save_local_config(values, path)
+            return owner
 
 
 def telegram_worker(path, setup, events, attempt, answers, *, cancel_event):
@@ -68,7 +69,7 @@ def telegram_worker(path, setup, events, attempt, answers, *, cancel_event):
                 if cancel_event.is_set():
                     return
                 await asyncio.wait({task}, timeout=.1)
-            await task
+            return await task
         finally:
             if not task.done():
                 task.cancel()
@@ -76,26 +77,35 @@ def telegram_worker(path, setup, events, attempt, answers, *, cancel_event):
                     await task
 
     try:
-        asyncio.run(run())
+        owner = asyncio.run(run())
     except (KeyError, ValueError) as exc:
         publish("error", "Проверь параметры Telegram в .env. Файл оставлен без изменений."
                 if setup is None else authorization_error_message(exc))
     except Exception as exc:
         publish("error", authorization_error_message(exc))
     else:
-        publish("success")
+        publish("success", owner)
 
 
 class TelegramPage:
     def __init__(self, app):
         self.app = app
         self.page = tk.Frame(app.content_area, bg=BACKGROUND)
-        self.canvas, self.inner = scroller(self.page)
+        self.desk = None
+        self.setup = tk.Frame(self.page, bg=BACKGROUND)
+        self.canvas, self.inner = scroller(self.setup)
         self.attempt = 0
         self.handle_task = self.timer = self.answers = None
         self.path = ENV_PATH
 
     def leave(self):
+        if self.desk:
+            if self.app.closing:
+                self.desk.destroy()
+                self.desk = None
+            else:
+                self.desk.hide()
+            return
         self.attempt += 1
         if self.handle_task:
             self.handle_task.cancel()
@@ -131,14 +141,18 @@ class TelegramPage:
         return field
 
     def enter(self):
+        if self.desk:
+            self.desk.show()
+            return
+        self.setup.pack(fill="both", expand=True)
         if self.handle_task:
             return
         if self.path.exists():
             body = self.card("Найдены локальные настройки",
                              "Проверка сверит владельца сессии с сохранённым аккаунтом. "
-                             "Переписка останется закрытой.")
-            Action(body, "Проверить сессию", "lock", lambda: self.start(None),
-                   primary=True, width=205).pack(anchor="w")
+                             "Контакты и переписка загрузятся только по твоей команде.")
+            Action(body, "Проверить и открыть", "lock", lambda: self.start(None),
+                   primary=True, width=232).pack(anchor="w")
             tk.Label(body, text="Для новой сессии сначала сохрани резервную копию .env "
                      "в защищённом месте и перемести оригинал из папки приложения.",
                      fg=MUTED, bg=SURFACE, wraplength=500, justify="left").pack(anchor="w", pady=(18, 0))
@@ -180,7 +194,7 @@ class TelegramPage:
         Action(body, "Показать QR-код", "telegram", submit, primary=True, width=203).pack(anchor="w")
         error.pack(anchor="w", pady=(7, 0))
         tk.Label(self.inner, text="После входа ключи и сессия сохранятся в локальном файле .env "
-                 "без шифрования. Не пересылай этот файл и QR-код. Отправка сообщений отключена.",
+                 "без шифрования. Не пересылай этот файл и QR-код. Перед отправкой нужно подтвердить текст и адресата.",
                  bg=BACKGROUND, fg=MUTED, wraplength=550, justify="left",
                  font=(FONT, -13)).pack(anchor="w", padx=30, pady=17)
 
@@ -225,10 +239,10 @@ class TelegramPage:
         else:
             self.handle_task = self.answers = None
             if state == "success":
-                body = self.card("Telegram подключён", "Владелец сессии подтверждён. Сообщения не отправлялись.")
-                tk.Label(body, text="Сессия подтверждена", fg=SUCCESS, bg=SURFACE).pack(anchor="w")
-                Action(body, "К чату", "chat", lambda: self.app.show_page("chat"),
-                       primary=True).pack(anchor="w", pady=12)
+                self.attempt += 1
+                self.reset()
+                self.setup.pack_forget()
+                self.desk = Messages(self, payload[0])
             else:
                 body = self.card("Вход не завершён", payload[0])
                 Action(body, "К настройке", "settings", self.enter, primary=True, width=175).pack(anchor="w")

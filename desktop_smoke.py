@@ -103,6 +103,35 @@ def run_gui_self_test(desktop_class) -> int:
                 app.telegram.handle(stale, "password")
                 if app.telegram.inner.winfo_children():
                     raise RuntimeError("An old login attempt reopened the password form.")
+                app.show_page("telegram")
+                app.telegram.handle(app.telegram.attempt, "success", 123)
+                desk = app.telegram.desk
+                desk.editor.insert("1.0", "Проба")
+                desk.edited()
+                with patch("desktop_messages.review", return_value=False), patch.object(desk, "run") as run:
+                    desk.send()
+                    run.assert_not_called()
+                app.show_page("chat")
+                app.show_page("telegram")
+                if desk.book.draft(123).reply != "Проба" or desk.editor.get("1.0", "end-1c") != "Проба":
+                    raise RuntimeError("The Telegram draft did not survive navigation.")
+                with patch("desktop_messages.review", return_value=True), patch.object(app.tasks, "start") as start:
+                    desk.send()
+                    desk.send()
+                    start.assert_called_once()
+                    serial = start.call_args.args[-1]
+                    desk.receive(serial, None, "Ошибка сети")
+                    if desk.book.draft(123).reply != "Проба":
+                        raise RuntimeError("The failed send lost its draft.")
+                    desk.send()
+                    desk.receive(serial, 100, "")
+                    if desk.pending != "send":
+                        raise RuntimeError("A stale callback completed another request.")
+                    desk.receive(start.call_args.args[-1], 101, "")
+                    if desk.editor.get("1.0", "end-1c") or desk.book.draft(123):
+                        raise RuntimeError("The completed send did not clear the editor.")
+                desk.exit()
+                app.show_page("notes")
                 if not app.workspace_panel.note_editor.winfo_manager():
                     raise RuntimeError("Note editor has no layout.")
                 app.show_page("tasks")

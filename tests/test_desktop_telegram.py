@@ -47,7 +47,7 @@ class DesktopTelegramTests(unittest.TestCase):
     def test_password_only_for_sign_in(self):
         self.answers.put("temporary-password")
         events = self.simulate(AsyncMock(side_effect=PasswordRequired))
-        self.assertEqual(events, [("telegram", 1, "password"), ("telegram", 1, "success")])
+        self.assertEqual(events, [("telegram", 1, "password"), ("telegram", 1, "success", 42)])
         self.client.sign_in.assert_awaited_once_with(password="temporary-password")
         values = load_local_environment(self.path, {})
         self.assertEqual(values["TELEGRAM_OWNER_ID"], "42")

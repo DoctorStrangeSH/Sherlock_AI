@@ -60,7 +60,7 @@ async def check_saved(values):
         raise LoginProblem("Сессия не настроена.")
     async with connection(values["TELEGRAM_API_ID"], values["TELEGRAM_API_HASH"],
                           values, session) as client:
-        await verify_account(client, values["TELEGRAM_OWNER_ID"])
+        return await verify_account(client, values["TELEGRAM_OWNER_ID"])
 
 
 async def scan_qr(client, display, attempts=4):
