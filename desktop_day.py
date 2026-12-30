@@ -251,7 +251,7 @@ class DayPage:
         self.focus_buttons["start"].configure(state="disabled" if active else "normal")
         self.focus_buttons["pause"].configure(
             state="normal" if active else "disabled",
-            text="▶ Продолжить" if paused else "Пауза",
+            text="Продолжить" if paused else "Пауза",
         )
         self.focus_buttons["finish"].configure(state="normal" if active else "disabled")
 
@@ -401,7 +401,7 @@ class DayPage:
                 for index, item in enumerate(open_tasks):
                     task_id, title, _, priority, due_date = item
                     overdue = due_date < now.date().isoformat()
-                    badge = "⚠ ПРОСРОЧЕНО" if overdue else ("● СРОЧНО" if priority == "high" else "· Сегодня")
+                    badge = "Просрочено" if overdue else ("● СРОЧНО" if priority == "high" else "· Сегодня")
                     self.day_tasks.insert("end", f"{badge}  #{task_id} · {title}")
                     if overdue:
                         self.day_tasks.itemconfig(index, fg="#ffb0a5")
@@ -497,7 +497,7 @@ class DayPage:
                         if unknown_tasks:
                             workload_text += "\nЧасть задач без оценки; полная нагрузка неизвестна."
                         elif minutes > typical * 1.2 and minutes - typical >= 30:
-                            workload_text += "\n⚠ Возможно, день перегружен. Проверь приоритеты и перерывы."
+                            workload_text += "\nВозможно, день перегружен. Проверь приоритеты и перерывы."
                         else:
                             workload_text += "\nПо сохранённым данным явного превышения не видно."
                 if rebalance is None:

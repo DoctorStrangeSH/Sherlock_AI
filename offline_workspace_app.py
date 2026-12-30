@@ -127,13 +127,21 @@ class WorkspaceWindow(ProjectDialogs):
             font=("Segoe UI", 10),
         )
         self.tasks_hint.pack(fill="x", padx=10, pady=(0, 3))
-        self.tasks = self._table(self.task_frame, ("Состояние", "Задача", "Приоритет", "Срок", "Оценка"), (135, 230, 102, 117, 81))
+        self.tasks = self._table(self.task_frame, ("Состояние", "Задача", "Приоритет", "Срок", "Оценка"), (108, 120, 103, 96, 77))
+        self.tasks.bind("<Configure>", self._fit_task_columns)
         self.tasks.tag_configure("overdue", foreground="#ffb0a5")
         self.tasks.tag_configure("today", foreground="#ffd38a")
         self.tasks.tag_configure("done", foreground="#98e7c9")
         self.tasks.tag_configure("high", foreground="#f8c978")
         self.tasks.bind("<Double-1>", lambda _event: self.edit_task_details())
         self.tasks.bind("<space>", self.toggle_task_shortcut)
+
+    def _fit_task_columns(self, event):
+        # Keep the title flexible. On narrow screens the other columns must fit too.
+        widths = (108, 103, 96, 77) if event.width < 710 else (135, 119, 123, 92)
+        for column, width in zip(("Состояние", "Приоритет", "Срок", "Оценка"), widths):
+            if self.tasks.column(column, "width") != width:
+                self.tasks.column(column, width=width)
 
     def build_editor(self, kind):
         note = kind == "note"
@@ -241,9 +249,9 @@ class WorkspaceWindow(ProjectDialogs):
         if self.project_filter.get() not in choices:
             self.project_filter.set("Все проекты")
         selected_project = self.project_filter.get()
-        states = {"done": "✓ Готово", "overdue": "⚠ Просрочено",
-                  "today": "◉ Сегодня", "upcoming": "○ В работе",
-                  "unscheduled": "○ В работе"}
+        states = {"done": "Готово", "overdue": "Просрочено",
+                  "today": "Сегодня", "upcoming": "В работе",
+                  "unscheduled": "В работе"}
         active_filter = self.task_filter.get()
         buckets = {
             "Открытые": {"overdue", "today", "upcoming", "unscheduled"},
@@ -282,8 +290,7 @@ class WorkspaceWindow(ProjectDialogs):
                 ("high",) if priority == "high" else ()
             )
             priority_text = ("● " if priority == "high" else "") + priority_labels.get(priority, "Обычный")
-            due_text = ("Сегодня" if bucket == "today" else
-                        "⚠ " + due_date if bucket == "overdue" else due_date or "—")
+            due_text = "Сегодня" if bucket == "today" else due_date or "—"
             project = projects.get(task_id, "")
             display_title = f"[{project}] {title}" if project else title
             self.tasks.insert("", "end", iid=str(task_id), tags=tags,
