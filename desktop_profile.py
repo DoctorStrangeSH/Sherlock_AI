@@ -82,7 +82,7 @@ class Profile:
         self.path = path
         self.rev = 0
         self.data = dict(items=[], events=[], chat=[], config=dict(model="", tone="warm",
-                         capture=True, tips=True, auto=False), bot={}, seen=[], pause={})
+                         capture=True, tips=True, auto=False), bot={}, seen=[])
         if path and path.exists():
             self.data.update(json.loads(protect(path.read_bytes(), True)))
 

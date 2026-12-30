@@ -1,5 +1,4 @@
 """Private Telegram Bot API worker. Uses a dedicated bot, never a personal session."""
-import collections
 import http.client
 import json
 import re
@@ -8,12 +7,53 @@ import secrets
 import threading
 import time
 
-from desktop_brain import PRIVATE, HANDOFF, analyze
+from desktop_brain import BrainError, PRIVATE, HANDOFF, analyze, resolve_reply
 from desktop_voice import Voices
 
 
 class ApiError(Exception):
     pass
+
+
+def permission_error(info, cid, owner):
+    if not info or not isinstance(info, dict) or info.get("id") != cid:
+        return "Неизвестная привязка. Проверь «Автоматизацию чатов» в Telegram."
+    if not owner or (info.get("user") or {}).get("id") != owner:
+        return "Владелец подключения не совпал. Проверь выбранный аккаунт."
+    if not info.get("is_enabled"):
+        return "Бот отключён в Telegram. Проверь «Автоматизацию чатов»."
+    if not (info.get("rights") or {}).get("can_reply"):
+        return "Бот не может отвечать. Включи разрешение на ответы в Telegram."
+    return ""
+
+
+def failure_hint(exc, stage):
+    if isinstance(exc, BrainError):
+        return "Ollama · " + str(exc)
+    if isinstance(exc, ApiError):
+        return stage + " · " + str(exc)
+    if isinstance(exc, TimeoutError):
+        return stage + " · время ожидания истекло."
+    if isinstance(exc, (OSError, http.client.HTTPException)):
+        if stage == "Профиль":
+            return "Профиль · не удалось записать данные. Проверь свободное место и доступ к папке SherlockAI."
+        return stage + " · нет связи. Проверь подключение."
+    # Only the class is useful for unexpected failures. Exception messages,
+    # including HTTP URLs, may contain credentials, paths or private text.
+    kind = type(exc).__name__
+    return stage + " · внутренняя ошибка (" + kind + ")."
+
+
+def check_connection(api, cid, owner):
+    # This read is safe to retry after an interrupted connection. Sending is not.
+    for attempt in range(2):
+        try:
+            info = api.call("getBusinessConnection", business_connection_id=cid)
+            return permission_error(info, cid, owner)
+        except (OSError, http.client.HTTPException):
+            if attempt:
+                raise
+            time.sleep(.2)
 
 
 class Bot:
@@ -30,8 +70,18 @@ class Bot:
             res = conn.getresponse()
             result = json.loads(res.read(8_000_000))
             if not result.get("ok"):
-                raise ApiError({401: "Токен недействителен.", 409: "Бот уже занят другим приложением.",
-                                429: "Telegram просит сделать паузу."}.get(res.status, "Telegram отклонил запрос."))
+                code = res.status
+                reason = str(result.get("description", "")).lower()
+                hint = {401: "Токен недействителен.", 403: "Нет доступа. Проверь права бота и выбранные чаты.",
+                        409: "Бот занят другим приложением.", 429: "Telegram просит сделать паузу."}.get(
+                            code, "Telegram отклонил запрос.")
+                if "business_connection_invalid" in reason or "business connection not found" in reason:
+                    hint = "Привязка устарела. Проверь подключение бота в «Автоматизации чатов»."
+                elif "business_peer_invalid" in reason or "chat not found" in reason:
+                    hint = "Чат недоступен. Проверь разрешённые чаты и дождись нового входящего сообщения."
+                elif "business_bot_rights_required" in reason or "not enough rights" in reason:
+                    hint = "Недостаточно прав для ответа в этом чате."
+                raise ApiError(f"HTTP {code}. {hint}")
             return result["result"]
         finally:
             conn.close()
@@ -51,7 +101,9 @@ class Pilot:
         self.generation = 0
         self.pending = {}
         self.history = {}
-        self.recent = collections.defaultdict(collections.deque)
+        # Legacy per-contact cooldowns must never suppress new incoming messages.
+        if self.p.data.pop("pause", None):
+            self.p.save()
         self.status = ""
         self.since = math.ceil(time.time())
         self.pair = secrets.token_urlsafe(18)
@@ -91,7 +143,6 @@ class Pilot:
             self.p.data["config"]["adapt"] = False
             self.voices.rows.clear()
             self.p.data["bot"] = {}
-            self.p.data["pause"] = {}
             self.status = ""
             self.p.save()
             self.wake.set()
@@ -191,15 +242,17 @@ class Pilot:
             return
         if sender.get("id") == owner:
             self.voices.observe(m)
-            if (self.p.data["config"]["auto"] or self.p.data["config"]["adapt"]) and m["date"] > time.time() - 1800:
-                self.p.data["pause"][peer] = m["date"] + 1800
+            # Cancel only an outstanding reply to a turn the owner just answered.
+            # An unrelated delayed update must not swallow a newer incoming turn.
+            current = self.pending.get(peer)
+            if current and m["message_id"] > current["mid"] and m["date"] >= current["date"]:
                 self.pending.pop(peer, None)
                 self.history.pop(peer, None)
             return
         if not self.p.data["config"]["auto"]:
             return
         if (sender.get("id") != chat["id"] or chat["id"] <= 0 or m["date"] < int(self.since)
-                or time.time() - m["date"] > 180 or self.p.data["pause"].get(peer, 0) > time.time()):
+                or time.time() - m["date"] > 180):
             return
         key = f'{cid}/{peer}/{m["message_id"]}'
         if key in self.p.data["seen"]:
@@ -210,11 +263,13 @@ class Pilot:
         blocked = (not text or len(text) > 2500 or m.get("has_protected_content") or m.get("forward_origin")
                    or m.get("via_bot") or text.startswith("/") or PRIVATE.search(text) or HANDOFF.search(text))
         old = self.pending.get(peer)
+        if old and old.get("dispatched"):
+            old = None
         if old and old["cid"] == cid:
             text = old["text"] + "\n" + text
         self.pending[peer] = dict(text=text[:3000] if not blocked else "", cid=cid, peer=peer, name=name,
                                   blocked=bool(blocked or len(text) > 3000 or (old and old["blocked"])),
-                                  run=time.time()+3, gen=self.generation, date=m["date"], account=acc)
+                                  run=time.time()+1, gen=self.generation, date=m["date"], mid=m["message_id"], account=acc)
         if len(self.pending) > 60:
             self.pending.pop(next(iter(self.pending)))
             self.p.log("alert", "Слишком много чатов. Проверь Telegram.")
@@ -222,7 +277,7 @@ class Pilot:
     def valid(self, job):
         return (not self.stop.is_set() and self.p.data["config"]["auto"]
                 and self.pending.get(job["peer"]) is job and self.generation == job["gen"]
-                and self.account is job["account"] and time.time() - job["date"] <= 180)
+                and self.account is job["account"] and not job.get("dispatched"))
 
     def work(self):
         while not self.stop.wait(.4):
@@ -230,72 +285,85 @@ class Pilot:
                 job = next((j for j in self.pending.values() if j["run"] <= time.time()), None)
             if job:
                 try:
+                    job["stage"] = "Настройки бота"
                     self.process(job, Bot(job["account"]["token"]))
-                except Exception:
-                    with self.p.lock:
-                        if self.valid(job):
-                            self.p.log("alert", job["name"] + " · Не удалось ответить. Проверь чат и модель.")
-                            self.p.save()
+                except Exception as exc:
+                    self.report(job, failure_hint(exc, job["stage"]))
                 finally:
                     with self.p.lock:
                         if self.pending.get(job["peer"]) is job:
                             self.pending.pop(job["peer"])
                         self.running = False
 
+    def report(self, job, hint):
+        with self.p.lock:
+            if (self.pending.get(job["peer"]) is job or job.get("dispatched")) and self.account is job["account"]:
+                self.p.log("alert", job["name"] + " · " + hint)
+                try:
+                    self.p.save()
+                except OSError:
+                    self.p.rev += 1
+
     def process(self, job, api):
         peer, cid, name = job["peer"], job["cid"], job["name"]
         def authorized():
-            info = api.call("getBusinessConnection", business_connection_id=cid)
-            return info.get("id") == cid and linked(info, job["account"]["owner"])
+            problem = check_connection(api, cid, job["account"]["owner"])
+            if problem:
+                self.report(job, job["stage"] + " · " + problem)
+                return False
+            return True
 
-        if not authorized():
+        job["stage"] = "Telegram до генерации"
+        if not self.valid(job) or not authorized():
             return
         with self.p.lock:
             if not self.valid(job):
                 return
+            job["stage"] = "Контекст чата"
             self.running = True
             self.account["linked"] = True
             self.account["cid"] = cid
-            times = self.recent[peer]
-            while times and times[0] < time.time() - 600:
-                times.popleft()
-            if job["blocked"] or len(times) >= 8:
-                self.p.data["pause"][peer] = time.time() + 1800
-                self.p.log("alert", name + " · Нужен твой ответ в Telegram")
-                self.p.save()
-                return
             config = dict(self.p.data["config"])
             config["voice"] = self.voices.instruction(peer)
             context = {"dialog": self.history.get(peer, [])[-6:],
                        "facts": [i["text"] for i in self.p.data["items"]
                                  if i["peer"] == peer and i["kind"] == "memory"][:6]}
-        result = analyze(job["text"], config, context, external=True)
-        if not authorized():
+        job["stage"] = "Ollama"
+        result = None
+        problem = ""
+        if not job["blocked"]:
+            try:
+                result = analyze(job["text"], config, context, external=True)
+            except Exception as exc:
+                problem = failure_hint(exc, job["stage"])
+        reply, reason = resolve_reply(job["text"], result, problem)
+        job["stage"] = "Telegram перед отправкой"
+        if not self.valid(job) or not authorized():
             return
         with self.p.lock:
             if not self.valid(job):
                 return
-            reply = result["reply"]
-            if result["handoff"] or not reply or HANDOFF.search(reply) or PRIVATE.search(reply):
-                self.p.data["pause"][peer] = time.time() + 1800
-                self.p.log("alert", name + " · Оставлено тебе для личного ответа")
-                self.p.save()
-                return
-            self.engine.capture(result, name, peer)
+            job["stage"] = "Профиль"
+            if reason:
+                self.p.log("alert", name + " · " + reason)
+            else:
+                self.engine.capture(result, name, peer)
             self.p.save()
-            times.append(time.time())
-        if not self.valid(job):
-            return
+            # Claim the turn once. A network timeout is not proof of non-delivery.
+            job["dispatched"] = True
+        job["stage"] = "Отправка Telegram"
         try:
             api.call("sendMessage", chat_id=int(peer), business_connection_id=cid,
                      text="Sherlock · ИИ-помощник\n" + reply, link_preview_options={"is_disabled": True})
-        except Exception:
-            with self.p.lock:
-                self.p.log("alert", name + " · Отправка не подтверждена. Проверь чат перед повтором.")
-                self.p.save()
+        except Exception as exc:
+            self.report(job, failure_hint(exc, job["stage"]) + " Проверь чат перед повтором.")
             return
+        job["stage"] = "Запись в журнал после отправки"
         with self.p.lock:
-            if self.valid(job):
+            if self.account is not job["account"]:
+                return
+            if not reason and self.pending.get(peer) is job and self.generation == job["gen"]:
                 self.history[peer] = (context["dialog"] + [job["text"], reply])[-6:]
-            self.p.log("telegram", "Ответил · " + name + "\n" + reply)
+            label = "Короткий ответ" if reason else "Ответил"
+            self.p.log("telegram", label + " · " + name + "\n" + reply)
             self.p.save()

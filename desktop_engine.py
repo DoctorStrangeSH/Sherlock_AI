@@ -7,9 +7,9 @@ import math
 
 from desktop_voice import simulated
 
-from desktop_brain import KINDS, STYLES, PRIVATE, HANDOFF, analyze, fallback, models, date_value
+from desktop_brain import KINDS, STYLES, PRIVATE, HANDOFF, analyze, fallback, models, date_value, resolve_reply
 from model_selection import choose_model
-from telegram_pilot import ApiError, Pilot
+from telegram_pilot import ApiError, Bot, Pilot, check_connection, failure_hint
 
 
 class Engine:
@@ -127,7 +127,39 @@ class Engine:
                 self.thinking = False
         threading.Thread(target=work, daemon=True).start()
 
+    def diagnose(self):
+        """Read-only diagnostic, isolated from the real conversation and its records."""
+        with self.profile.lock:
+            cfg = dict(self.d["config"])
+            acc = dict(self.pilot.account)
+        checks = []
+
+        def check(label, probe, success):
+            try:
+                issue = probe()
+            except Exception as exc:
+                issue = failure_hint(exc, label)
+            checks.append(dict(label=label, ok=not issue, detail=issue or success))
+
+        def rights():
+            if not acc.get("owner"):
+                return "Сначала подтверди аккаунт владельца."
+            if not acc.get("cid"):
+                return "Проверь автоматизацию чатов и дождись нового входящего сообщения."
+            return check_connection(Bot(acc["token"]), acc["cid"], acc["owner"])
+
+        def generate():
+            result = analyze("Привет! Как дела?", cfg, {"dialog": [], "facts": []}, external=True)
+            if resolve_reply("Привет! Как дела?", result)[1]:
+                return "На тестовое приветствие модель не дала обычного ответа."
+
+        check("Telegram", rights, "Подключение активно, владелец и право отвечать подтверждены.")
+        check("Ollama", generate, "Модель сгенерировала ответ на тестовое приветствие.")
+        return {"checks": checks}
+
     def action(self, op, data):
+        if op == "diagnose":
+            return self.diagnose()
         if op == "style_demo":
             tags, _ = simulated(data.get("examples", "")[:3000])
             return {"tags": tags}
@@ -136,7 +168,7 @@ class Engine:
             if not 0 < len(text) <= 1600:
                 raise ApiError("Введи пример сообщения.")
             if PRIVATE.search(text) or HANDOFF.search(text):
-                return {"preview": "Оставлю это сообщение тебе для личного ответа."}
+                return {"preview": "Sherlock · ИИ-помощник\n" + resolve_reply(text, None)[0]}
             with self.profile.lock:
                 cfg = dict(self.d["config"])
                 if data.get("voice"):
@@ -150,12 +182,11 @@ class Engine:
                         raise ApiError("Нужны три подходящие реплики, каждая с новой строки.")
             try:
                 result = analyze(text, cfg, {}, external=True)
-            except Exception:
-                raise ApiError("Не удалось получить ответ. Проверь локальную модель Ollama.")
-            if result["handoff"] or not result["reply"] or HANDOFF.search(result["reply"]):
-                return {"preview": "Оставлю это сообщение тебе для личного ответа."}
-            preview = "Sherlock · ИИ-помощник\n" + result["reply"]
-            if self.d["config"]["capture"] and result["items"]:
+            except Exception as exc:
+                raise ApiError(failure_hint(exc, "Ollama")) from None
+            reply, reason = resolve_reply(text, result)
+            preview = "Sherlock · ИИ-помощник\n" + reply
+            if not reason and cfg["capture"] and result["items"]:
                 preview += "\n\nЧто запишу\n" + "\n".join("· " + i["text"] for i in result["items"])
             return {"preview": preview}
         if op == "state":
@@ -193,7 +224,7 @@ class Engine:
                     if val and not self.state()["selected"]:
                         raise ApiError("Выбери доступную локальную модель в настройках.")
                     self.pilot.cancel()
-                    self.profile.log("telegram", "Автопилот включён" if val else "Автопилот на паузе")
+                    self.profile.log("telegram", "Автопилот включён" if val else "Автопилот выключен")
             elif k == "model" and (val == "" or val in self.available):
                 self.pilot.cancel()
             elif k != "tone" or val not in STYLES:

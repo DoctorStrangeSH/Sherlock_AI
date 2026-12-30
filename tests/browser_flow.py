@@ -44,6 +44,10 @@ with sync_playwright() as pw, patch('telegram_pilot.Bot.call',side_effect=mock),
  p.click('[data-a=enable]')
  p.click('[data-a=start]')
  p.wait_for_selector('[data-a=pause]')
+ p.click('[data-a=diagnose]')
+ p.wait_for_selector('#checks:has-text("Telegram · Готово"):has-text("Ollama · Готово")')
+ p.keyboard.press('Escape')
+ assert e.d['config']['auto']
  with e.profile.lock:
     pilot.since=0
     pilot.ingest(dict(business_message={'from':{'id':23},'chat':{'type':'private','first_name':'Саша','id':23},'date':time.time(),'text':'Привет','business_connection_id':'c1','message_id':123}))

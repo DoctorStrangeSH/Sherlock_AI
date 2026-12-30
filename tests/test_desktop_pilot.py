@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest.mock import patch, Mock
 
-from desktop_brain import analyze, fallback, PRIVATE
+from desktop_brain import analyze, fallback, PRIVATE, BrainError
 from desktop_engine import Engine
 from desktop_profile import Profile, erase_old
 from offline_workspace import OfflineWorkspace
@@ -148,11 +148,16 @@ class BotTests(unittest.TestCase):
         self.p.ingest({"deleted_business_messages": {"business_connection_id": "conn", "chat": {"id": 23}}})
         self.assertFalse(self.p.valid(job))
 
-    def test_owner_takes_over(self):
+    @patch("telegram_pilot.analyze", return_value=ANSWER)
+    def test_owner_cancels_only_same_turn(self, model):
         job = self.send()
         self.send(mid=2, **{"from": {"id": 11}})
         self.assertFalse(self.p.valid(job))
-        self.assertIsNone(self.send(mid=3))
+        next_job = self.send(mid=3)
+        self.send(mid=2, **{"from": {"id": 11}})
+        self.p.process(next_job, self.api)
+        model.assert_called_once()
+        self.assertEqual(self.api.call.call_args.args, ("sendMessage",))
 
     def test_pause_during_generation(self):
         def pause(*args, **kwargs):
@@ -172,8 +177,90 @@ class BotTests(unittest.TestCase):
         self.assertFalse(self.e.d["items"])
 
     @patch("telegram_pilot.analyze")
-    def test_handoff_without_ollama_or_reply(self, model):
+    def test_private_handoff_only_neutral_ack(self, model):
         self.p.process(self.send(text="Пароль 12345"), self.api)
         model.assert_not_called()
-        self.api.call.assert_called_once()
+        self.assertEqual([c.args[0] for c in self.api.call.call_args_list],
+                         ["getBusinessConnection", "getBusinessConnection", "sendMessage"])
+        self.assertIn("личного", self.api.call.call_args.kwargs["text"])
+        self.assertNotIn("12345", str(self.api.call.call_args_list))
+        self.assertTrue(self.p.valid(self.send(mid=2)))
         self.assertNotIn("12345", json.dumps(self.e.state()))
+
+    def test_existing_timers_removed_without_changing_config(self):
+        self.e.d["pause"] = {"23": time.time() + 1800}
+        new = Engine(self.e.profile)
+        self.assertNotIn("pause", new.d)
+        self.assertTrue(new.d["config"]["auto"])
+        self.assertEqual(new.pilot.account["cid"], "conn")
+
+    @patch("telegram_pilot.analyze", return_value=ANSWER)
+    def test_long_dialog_no_cooldown_or_duplicate(self, model):
+        for mid in range(1, 13):
+            job = self.send(mid)
+            self.p.process(job, self.api)
+            self.p.process(job, self.api)
+        self.assertEqual(sum(c.args[0] == "sendMessage" for c in self.api.call.call_args_list), 12)
+        self.assertEqual(model.call_count, 12)
+
+    @patch("telegram_pilot.analyze", side_effect=[BrainError("Генерация · HTTP 503"), ANSWER])
+    def test_model_failure_ack_then_recovers(self, model):
+        self.p.process(self.send(text="Что нового?"), self.api)
+        self.assertIn("личного", self.api.call.call_args.kwargs["text"])
+        self.assertNotIn("503", self.api.call.call_args.kwargs["text"])
+        self.assertIn("Ollama · Генерация · HTTP 503", str(self.e.d["events"]))
+        self.assertFalse(self.e.d["items"])
+        self.p.process(self.send(mid=2), self.api)
+        self.assertIn(ANSWER["reply"], self.api.call.call_args.kwargs["text"])
+
+    @patch("telegram_pilot.analyze", return_value=ANSWER)
+    def test_ambiguous_send_not_repeated_and_logs_scrubbed(self, model):
+        self.api.call.side_effect = [TimeoutError(), self.info, self.info, TimeoutError("hidden")]
+        job = self.send()
+        self.p.process(job, self.api)
+        self.p.process(job, self.api)
+        self.assertEqual([c.args[0] for c in self.api.call.call_args_list],
+                         ["getBusinessConnection"] * 3 + ["sendMessage"])
+        self.assertIn("Отправка Telegram", str(self.e.d["events"]))
+        self.assertNotIn("hidden", str(self.e.d["events"]))
+
+    @patch("desktop_engine.analyze", return_value=ANSWER)
+    def test_read_only_probe(self, model):
+        self.p.account["token"] = "123456:" + "a" * 36
+        self.e.profile.record("memory", "PRIVATE")
+        before = json.dumps(self.e.d)
+        with patch("telegram_pilot.Bot.call", return_value=self.info) as call:
+            out = self.e.action("diagnose", {})
+            call.assert_called_once_with("getBusinessConnection", business_connection_id="conn")
+        self.assertEqual([c["ok"] for c in out["checks"]], [True, True])
+        self.assertNotIn("PRIVATE", str(model.call_args))
+        self.assertEqual(json.dumps(self.e.d), before)
+        model.side_effect = RuntimeError("secret")
+        with patch("telegram_pilot.Bot.call", return_value=dict(self.info, rights={})):
+            out = self.e.action("diagnose", {})
+        self.assertEqual([c["ok"] for c in out["checks"]], [False, False])
+        self.assertNotIn("secret", str(out))
+        self.assertNotIn(self.p.account["token"], str(out))
+
+
+class OllamaTests(unittest.TestCase):
+    def test_qwen_compatibility_and_unconfirmed_meeting(self):
+        reply = dict(ANSWER, reply="Привет! Давай завтра? 😊",
+                     items=[dict(kind="task", text="Встреча завтра", due="2027-01-03")])
+        for failure in (BrainError("bad request", status=400), {"message": {"content": "not JSON"}}):
+            with patch("desktop_brain.ollama", side_effect=[
+                {"models": [{"name": "qwen3:8b"}]}, {"model_info": {"foo": 1}, "capabilities": ["thinking"]},
+                failure, {"message": {"content": "```json\n" + json.dumps(reply) + "\n```"}}
+            ]) as api:
+                ans = analyze("Привет! Как насчёт встречи завтра?", {"model": "", "tone": "warm"}, {}, True)
+                self.assertIs(api.call_args_list[2].args[1]["think"], False)
+                self.assertEqual(api.call_args.args[1]["format"], "json")
+                self.assertEqual(ans["items"], [dict(kind="task", text="Уточнить время встречи", due="")])
+                self.assertNotIn("Давай", ans["reply"])
+
+    def test_bad_output_cannot_become_auto_reply(self):
+        bad = {"message": {"content": "unexpected text"}}
+        with patch("desktop_brain.ollama", side_effect=[
+                {"models": [{"name": "test"}]}, {"model_info": {"foo": 1}}, bad, bad]):
+            with self.assertRaises(BrainError):
+                analyze("Привет", {"model": "", "tone": "warm"}, {}, True)

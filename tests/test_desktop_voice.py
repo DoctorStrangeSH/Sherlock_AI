@@ -120,7 +120,6 @@ class VoiceTests(unittest.TestCase):
     def test_real_reply_uses_only_contact_style_with_disclosure(self):
         self.teach()
         self.e.d["config"]["auto"] = True
-        self.e.d["pause"].clear()
         self.send(22, 10, "Как насчёт встречи?", **{"from": {"id": 22}})
         api = Mock()
         api.call.return_value = dict(id="c", user={"id": 11}, rights={"can_reply": True}, is_enabled=True)

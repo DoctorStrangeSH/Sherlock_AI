@@ -56,7 +56,7 @@ function bar(){
  `<button class="nav exit" data-a="exit" title="Завершить работу">${icon("exit")}<span>Выйти</span></button>
  <div class="aside-state"><span class="dot ${s.selected?'on':''}"></span><div>${s.selected?'Локальная модель':'Без модели'}<br><small>${esc(s.selected||'Правила активны')}</small></div></div>`;
  $('#head').innerHTML=`<b>${titles[page]}</b><div class="actions">${btn('search','<span class="hide">Поиск</span> <kbd>Ctrl K</kbd>',"ghost","search")}
- <button data-a="${s.config.auto?'pause':'pilot'}" class="switch ${s.config.auto?'play':''}"><span class="dot ${s.config.auto?'on':''}"></span>${s.config.auto?'Пауза автопилота'+icon("pause"):'Автопилот выключен'}</button></div>`;
+ <button title="${s.config.auto?'Выключить автоответы':'Настроить автопилот'}" data-a="${s.config.auto?'pause':'pilot'}" class="switch ${s.config.auto?'play':''}"><span class="dot ${s.config.auto?'on':''}"></span>${s.config.auto?'Автопилот включён'+icon("pause"):'Автопилот выключен'}</button></div>`;
 }
 function composer(home=false){
  return `<div class="composer ${home?'home-input':''}">
@@ -163,7 +163,7 @@ function openPreview(id,tryOwn){
 
 function pilot(){
  const b=state.bot, on=state.config.auto;
- return `<section class="narrow stack"><div><h1>Автопилот</h1><p>Отвечаю в личных чатах, пока ты занят. Подписываюсь как ИИ-помощник.</p></div>
+ return `<section class="narrow stack"><div><h1>Автопилот</h1><p>Отвечаю на новые сообщения в выбранных личных чатах, даже когда ты пишешь сам. Подписываюсь как ИИ-помощник.</p></div>
  ${!state.selected?hint('alert','Нужна локальная модель','Запусти Ollama и выбери модель для ответов.',link('settings','Выбрать модель')):''}
  ${!b.name?`<div class="panel stack"><div class="row">${sym('telegram')}<h2>Подключи отдельного бота</h2></div>
  <p>1. Открой <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a>, создай бота через /newbot и включи для него Secretary Mode.</p>
@@ -175,13 +175,13 @@ function pilot(){
  <div><a class="primary" rel="noopener noreferrer" target="_blank" href="https://t.me/${encodeURIComponent(b.name)}?start=${encodeURIComponent(b.pair)}">Подтвердить в Telegram ↗</a></div>`:
  `<p>В Telegram открой Настройки → Автоматизация чатов (Chat Automation). Выбери @${esc(b.name)}, разреши ответы и отметь нужные чаты. Для пробы выбери один чат.</p>
  <div class="row"><span class="dot ${b.linked?'on':''}"></span>${b.linked?'Доступ к ответам подтверждён':'Жду подключения или нового сообщения'}</div>
- <div>${btn(on?'pause':'enable',on?'Приостановить':'Включить автоответы',on?'light':'primary',on?'pause':'spark')}</div>`}</div>`}
+ <div class="row wrap">${btn('diagnose','Проверить без отправки','light','search')}${btn(on?'pause':'enable',on?'Выключить автоответы':'Включить автоответы',on?'light':'primary',on?'pause':'spark')}</div>`}</div>`}
  ${voices()}
 
  <div class="panel"><h2>Как я работаю</h2>
- <div class="entry">${sym('chat')}<div><h3>Отвечаю без согласования</h3><p>Только на новые сообщения в выбранных чатах. Когда ты отвечаешь сам, делаю паузу в этом чате на 30 минут. Сложные и чувствительные вопросы оставляю тебе.</p></div></div>
+ <div class="entry">${sym('chat')}<div><h3>Отвечаю без согласования</h3><p>Если ты уже ответил, не дублирую твою реплику. На следующее входящее отвечаю сразу. Если нужно твоё решение или модель недоступна, отправляю короткое уведомление и отмечаю чат в журнале.</p></div></div>
  <div class="entry">${sym('memory')}<div><h3>Разделяю разговоры</h3><p>Контекст каждого чата храню в памяти процесса. Полезные факты и просьбы попадают в «Записи», отправленные ответы — в журнал. Это можно отключить для записей в настройках.</p></div></div>
- <div class="entry">${sym('spark')}<div><h3>Работаю в фоне</h3><p>На Windows закрытие окна оставляет Sherlock в трее. Для ответов нужны включённый ПК, интернет и Ollama. После запуска восстанавливаю выбранный режим.</p></div></div></div></section>`;
+ <div class="entry">${sym('spark')}<div><h3>Работаю в фоне</h3><p>На Windows закрытие окна оставляет Sherlock в трее. Для работы нужны включённый ПК и интернет. Для ответов по смыслу нужна Ollama. После запуска восстанавливаю выбранный режим.</p></div></div></div></section>`;
 }
 function options(pairs,active){
  return pairs.map(([v,t])=>`<option value="${esc(v)}" ${v===active?'selected':''}>${esc(t)}</option>`).join('');
@@ -256,6 +256,18 @@ async function act(action){
  if(op==='sample'){draft="Завтра нужно забрать заказ";$('#input').value=draft;$('#input').focus();resize();return;}
 
  if(op==='try'||op==='demo'){openPreview(id,op==='demo');return;}
+ if(op==='diagnose'){
+  show('Проверка автопилота','<p>Проверю права бота и ответ на выдуманное приветствие. Проверка не отправляет сообщения и не меняет режим автопилота.</p><div class="stack" id="checks" role="status">Проверяю Telegram и Ollama…</div><small>Доступ к конкретному чату и доставку можно проверить только при реальном ответе.</small>');
+  const dest=$('#checks');
+  try{
+   const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Sherlock':secret},body:JSON.stringify({op})});
+   const out=await r.json();
+   if(!dest.isConnected)return;
+   if(out.error)dest.textContent=out.error;
+   else dest.innerHTML=out.checks.map(c=>`<div><h3 class="${c.ok?'mint':'gold'}">${esc(c.label)} · ${c.ok?'Готово':'Проверь'}</h3><p>${esc(c.detail)}</p></div>`).join('');
+  }catch{dest.textContent='Не удалось связаться с Sherlock.';}
+  return;
+ }
  if(op==='preview'||op==='measure'){
   const dest=$(op==='preview'?'#preview':'#traits'),send=$(`[data-a=${op}]`),select=$('#chooseVoice');
   const voice=select.value,examples=voice==='demo'?$('#examples').value:'',text=$('#example').value;
@@ -277,7 +289,7 @@ async function act(action){
  }
 
  if(op==='enable'){
-  show("Включить автопилот?",'<p>Я буду отвечать без подтверждения во всех чатах, которые ты разрешил этому боту в Telegram. Проверь выбор чатов. Ответы ИИ могут содержать ошибки.</p>'+btn('start','Включить','primary'));return;
+  show("Включить автопилот?",'<p>Я буду отвечать без подтверждения во всех чатах, которые ты разрешил этому боту в Telegram. Если вопрос требует твоего участия или модель недоступна, отправлю короткое уведомление. Ответы ИИ могут содержать ошибки.</p>'+btn('start','Включить','primary'));return;
  }
  if(['clear','clear_events','disconnect','delete'].includes(op)){
   const title=({clear:'Очистить диалог?',clear_events:'Очистить журнал?',disconnect:'Отключить бота и удалить токен и стили с ПК?',delete:'Удалить запись?'})[op];
